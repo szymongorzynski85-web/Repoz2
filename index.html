@@ -8,15 +8,16 @@
 <style>
 :root{--bg:#2b1a3d;--ink:#fff3d6;--btn:#c8321e}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:700 18px system-ui,sans-serif}
-body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;touch-action:none;user-select:none;-webkit-user-select:none}
-canvas{width:100%;max-width:800px;max-height:70%;object-fit:contain}
-nav{display:flex;gap:12px;padding-bottom:env(safe-area-inset-bottom)}
-button{font:inherit;font-size:26px;width:92px;height:68px;border:0;border-radius:16px;background:var(--btn);color:#fff;touch-action:none}
+body{height:100dvh;overflow:hidden;-webkit-touch-callout:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:env(safe-area-inset-top);box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{flex:1;min-height:0;width:100%;object-fit:contain}
+nav{display:flex;gap:10px;width:100%;max-width:480px;box-sizing:border-box;padding:0 12px calc(12px + env(safe-area-inset-bottom))}
+button{font:inherit;font-size:26px;width:26%;height:80px;border:0;border-radius:16px;background:var(--btn);color:#fff;touch-action:none}
+button[data-k=j]{margin-left:auto;width:36%}
 </style>
 </head>
 <body>
 <div id="hud" aria-live="polite"></div>
-<canvas id="c" width="640" height="360"></canvas>
+<canvas id="c" width="360" height="560"></canvas>
 <nav>
 <button data-k="l" aria-label="W lewo">◀</button>
 <button data-k="r" aria-label="W prawo">▶</button>
@@ -73,10 +74,10 @@ function update(){
 function circle(a,b,r,col){ x.fillStyle=col; x.beginPath(); x.arc(a,b,r,0,7); x.fill(); }
 function tri(a,b,c,col){ x.fillStyle=col; x.beginPath(); x.moveTo(...a); x.lineTo(...b); x.lineTo(...c); x.fill(); }
 function draw(){
-  const cam = Math.max(0, Math.min(p.x-260, END-500));
-  x.fillStyle = '#f49b52'; x.fillRect(0,0,640,360);
-  circle(520,80,40,'#ffd86b');
-  x.save(); x.translate(-cam,0);
+  const cam = Math.max(0, Math.min(p.x-120, END-220));
+  x.fillStyle = '#f49b52'; x.fillRect(0,0,360,560);
+  circle(280,100,40,'#ffd86b');
+  x.save(); x.translate(-cam,200);
   for(const [a,y,w,h] of solids){
     x.fillStyle='#8a3b24'; x.fillRect(a,y,w,h);
     x.fillStyle='#ffd45c'; x.fillRect(a,y,w,8);
@@ -96,10 +97,10 @@ function draw(){
   circle(p.x+15,p.y+23,4,'#b5251a');
   x.restore();
   if(state !== 'play'){
-    x.fillStyle='rgba(43,26,61,.85)'; x.fillRect(0,0,640,360);
+    x.fillStyle='rgba(43,26,61,.85)'; x.fillRect(0,0,360,560);
     x.fillStyle='#fff3d6'; x.textAlign='center'; x.font='bold 36px system-ui';
-    x.fillText(state==='win'?'Pizza w piecu!':'Koniec gry',320,170);
-    x.font='20px system-ui'; x.fillText('Naciśnij skok, żeby zagrać od nowa',320,215);
+    x.fillText(state==='win'?'Pizza w piecu!':'Koniec gry',180,260);
+    x.font='18px system-ui'; x.fillText('Naciśnij skok, żeby zagrać od nowa',180,305);
   }
   const t = 'Pepperoni i punkty: '+score+'   Życia: '+lives;
   if(hud.textContent !== t) hud.textContent = t;
@@ -121,6 +122,7 @@ function loop(t){
   while(acc >= 16.7){ update(); acc -= 16.7; }
   draw(); requestAnimationFrame(loop);
 }
+addEventListener('contextmenu',e=>e.preventDefault());
 reset(); requestAnimationFrame(loop);
 </script>
 </body>

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pizza Skok</title>
+<meta name="claude:search" content="Pizza Skok to przeglądarkowa gra platformowa. Kawałek pizzy biega, skacze, zbiera pepperoni i depcze ananasy. Działa na klawiaturze i dotyku.">
+<style>
+:root{--bg:#2b1a3d;--ink:#fff3d6;--btn:#c8321e}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:700 18px system-ui,sans-serif}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{width:100%;max-width:800px;max-height:70%;object-fit:contain}
+nav{display:flex;gap:12px;padding-bottom:env(safe-area-inset-bottom)}
+button{font:inherit;font-size:26px;width:92px;height:68px;border:0;border-radius:16px;background:var(--btn);color:#fff;touch-action:none}
+</style>
+</head>
+<body>
+<div id="hud" aria-live="polite"></div>
+<canvas id="c" width="640" height="360"></canvas>
+<nav>
+<button data-k="l" aria-label="W lewo">◀</button>
+<button data-k="r" aria-label="W prawo">▶</button>
+<button data-k="j" aria-label="Skok">▲</button>
+</nav>
+<script>
+const x = document.getElementById('c').getContext('2d');
+const hud = document.getElementById('hud');
+const keys = {};
+const END = 3000;
+// podłoga: [początek, koniec]; platformy: [x, y, szerokość]
+const ground = [[0,620],[710,1340],[1450,2100],[2200,3200]];
+const plats = [[260,240,110],[470,180,90],[880,230,130],[1100,160,100],[1360,240,70],[1700,220,140],[2350,230,100],[2550,170,100]];
+const solids = [...ground.map(([a,b])=>[a,310,b-a,60]), ...plats.map(([a,y,w])=>[a,y,w,18])];
+let p, foes, coins, score, lives = 3, state = 'play';
+
+function spawn(){ p = {x:40,y:260,vx:0,vy:0,on:false}; }
+function reset(){
+  lives = 3; score = 0; state = 'play'; spawn();
+  foes = [420,900,1180,1800,2420,2700].map(a=>({x:a,a:a-60,b:a+90,v:1.2,dead:false}));
+  coins = [...plats.flatMap(([a,y,w])=>[[a+w/2,y-25]]),[180,270],[660,200],[1400,180],[1950,270],[2150,210],[2850,260]]
+    .map(([a,b])=>({x:a,y:b,got:false}));
+}
+function hurt(){
+  if(--lives <= 0) state = 'lose'; else spawn();
+}
+function update(){
+  if(state !== 'play') return;
+  p.vx = (keys.r?4:0) - (keys.l?4:0);
+  if(keys.j && p.on){ p.vy = -12; p.on = false; }
+  p.vy = Math.min(p.vy + .55, 12);
+  p.x = Math.max(0, p.x + p.vx);
+  const prev = p.y;
+  p.y += p.vy; p.on = false;
+  for(const [sx,sy,sw] of solids){
+    if(p.x+26 > sx && p.x+4 < sx+sw && p.vy >= 0 && prev+34 <= sy && p.y+34 >= sy){
+      p.y = sy-34; p.vy = 0; p.on = true;
+    }
+  }
+  if(p.y > 380) return hurt();
+  for(const f of foes){
+    if(f.dead) continue;
+    f.x += f.v; if(f.x < f.a || f.x > f.b) f.v *= -1;
+    if(Math.abs(p.x-f.x) < 24 && p.y+34 > 280 && p.y < 310){
+      if(p.vy > 0 && prev+34 <= 292){ f.dead = true; p.vy = -9; score += 5; }
+      else return hurt();
+    }
+  }
+  for(const c of coins){
+    if(!c.got && Math.hypot(p.x+15-c.x, p.y+17-c.y) < 26){ c.got = true; score++; }
+  }
+  if(p.x > END) state = 'win';
+}
+function circle(a,b,r,col){ x.fillStyle=col; x.beginPath(); x.arc(a,b,r,0,7); x.fill(); }
+function tri(a,b,c,col){ x.fillStyle=col; x.beginPath(); x.moveTo(...a); x.lineTo(...b); x.lineTo(...c); x.fill(); }
+function draw(){
+  const cam = Math.max(0, Math.min(p.x-260, END-500));
+  x.fillStyle = '#f49b52'; x.fillRect(0,0,640,360);
+  circle(520,80,40,'#ffd86b');
+  x.save(); x.translate(-cam,0);
+  for(const [a,y,w,h] of solids){
+    x.fillStyle='#8a3b24'; x.fillRect(a,y,w,h);
+    x.fillStyle='#ffd45c'; x.fillRect(a,y,w,8);
+  }
+  for(const c of coins) if(!c.got){ circle(c.x,c.y,10,'#b5251a'); circle(c.x-3,c.y-2,2,'#f0806a'); }
+  for(const f of foes) if(!f.dead){
+    circle(f.x+15,296,14,'#f2c12e');
+    tri([f.x+6,286],[f.x+15,264],[f.x+24,286],'#2f7d3a');
+    circle(f.x+10,294,2,'#000'); circle(f.x+20,294,2,'#000');
+  }
+  // piec na mecie
+  x.fillStyle='#6b2d3c'; x.fillRect(END,220,90,90); circle(END+45,270,28,'#ff7a1a');
+  // bohater: kawałek pizzy
+  tri([p.x-2,p.y+4],[p.x+32,p.y+4],[p.x+15,p.y+36],'#ffd45c');
+  x.fillStyle='#b86a28'; x.fillRect(p.x-3,p.y,36,8);
+  circle(p.x+9,p.y+12,2.5,'#000'); circle(p.x+21,p.y+12,2.5,'#000');
+  circle(p.x+15,p.y+23,4,'#b5251a');
+  x.restore();
+  if(state !== 'play'){
+    x.fillStyle='rgba(43,26,61,.85)'; x.fillRect(0,0,640,360);
+    x.fillStyle='#fff3d6'; x.textAlign='center'; x.font='bold 36px system-ui';
+    x.fillText(state==='win'?'Pizza w piecu!':'Koniec gry',320,170);
+    x.font='20px system-ui'; x.fillText('Naciśnij skok, żeby zagrać od nowa',320,215);
+  }
+  const t = 'Pepperoni i punkty: '+score+'   Życia: '+lives;
+  if(hud.textContent !== t) hud.textContent = t;
+}
+function press(k,v){
+  if(v && k==='j' && state!=='play') reset();
+  keys[k] = v;
+}
+const map = {ArrowLeft:'l',ArrowRight:'r',ArrowUp:'j',' ':'j'};
+addEventListener('keydown',e=>{ if(map[e.key]){ e.preventDefault(); if(!e.repeat) press(map[e.key],true); }});
+addEventListener('keyup',e=>{ if(map[e.key]) press(map[e.key],false); });
+document.querySelectorAll('button').forEach(b=>{
+  b.onpointerdown = ()=>press(b.dataset.k,true);
+  b.onpointerup = b.onpointercancel = b.onpointerleave = ()=>press(b.dataset.k,false);
+});
+let last = 0, acc = 0;
+function loop(t){
+  acc += Math.min(t-last,100); last = t;
+  while(acc >= 16.7){ update(); acc -= 16.7; }
+  draw(); requestAnimationFrame(loop);
+}
+reset(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>

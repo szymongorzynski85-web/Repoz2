@@ -17,6 +17,9 @@ const TAX_MAX := 20
 const LOANS := [2000, 5000, 10000]
 const INTEREST := 0.01      # odsetki miesięczne od pozostałego długu
 const LOAN_MONTHS := 40
+const HOTEL_POP := 40       # mieszkańców na poziom hotelu
+const AIRPORT_POP := 300    # mieszkańców, by lotnisko zarabiało w pełni
+const HOTEL_COST := 8       # utrzymanie poziomu hotelu
 
 var g: Array = []
 var money := 2000
@@ -69,15 +72,15 @@ func fresh() -> void:
 			g.append(cell(t))
 	calc()
 
-func save() -> void:
+func save(path := SAVE) -> void:
 	var cells := []
 	for c in g: cells.append([c.t, c.l, c.p, c.br])
-	var f := FileAccess.open(SAVE, FileAccess.WRITE)
+	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f: f.store_string(JSON.stringify({"g":cells,"money":money,"month":month,"own":own,"tax":tax,"loan":loan,"loan_pay":loan_pay,"ty":ty}))
 
-func load_game() -> void:
-	if FileAccess.file_exists(SAVE):
-		var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+func load_game(path := SAVE) -> void:
+	if FileAccess.file_exists(path):
+		var d = JSON.parse_string(FileAccess.get_file_as_string(path))
 		if d is Dictionary and d.get("g", []).size() == N*N:
 			g = []
 			for a in d.g:
@@ -184,16 +187,23 @@ func calc() -> void:
 	var fx: Dictionary = ty.get("fx", {})
 	if fx.get("k", "") == "fest": happy += 8
 	var k_tax := tax/10.0
-	var plus := [["Podatki mieszkańców", pop*1.2*k_tax], ["Podatki od firm", min(jobs,pop)*1.5*k_tax], ["Hotele", float(hot*(50 if air > 0 else 25))], ["Lotnisko", float(air*60)]]
+	var plus := [["Podatki mieszkańców", pop*1.2*k_tax], ["Podatki od firm", min(jobs,pop)*1.5*k_tax], ["Hotele", hotel_guests(hot, pop)*(50 if air > 0 else 25)], ["Lotnisko", air*60*airport_share(pop)]]
 	if fx.get("k", "") == "tour": plus.append(["Turyści", float(fx.get("v", 0))])
 	var due := mini(loan_pay, loan)
 	var interest := ceili(loan*INTEREST)
-	var minus := [["Drogi", float(n.road)], ["Elektrownie i wiatraki", float(n.power*15 + n.wind*4)], ["Woda, ścieki i rury", n.pump*10 + n.sew*20 + pipes*0.2], ["Parki", float(n.park*3)], ["Szkoły i usługi", float(n.school*20 + n.clinic*25 + n.fire*15 + n.kinder*15)], ["Rata kredytu", float(due)], ["Odsetki od kredytu", float(interest)]]
+	var minus := [["Drogi", float(n.road)], ["Elektrownie i wiatraki", float(n.power*15 + n.wind*4)], ["Woda, ścieki i rury", n.pump*10 + n.sew*20 + pipes*0.2], ["Parki", float(n.park*3)], ["Hotele - utrzymanie", float(lv.hotel*HOTEL_COST)], ["Szkoły i usługi", float(n.school*20 + n.clinic*25 + n.fire*15 + n.kinder*15)], ["Rata kredytu", float(due)], ["Odsetki od kredytu", float(interest)]]
 	var sum := 0.0
 	for a in plus: sum += a[1]
 	for a in minus: sum -= a[1]
 	st = {"pop":pop,"jobs":jobs,"used":used,"cap":cap,"happy":roundi(clamp(happy,0,100)),"income":roundi(sum),"water":all-dry,"clean":all-dirty,"all":all,"net":net,"airport":air > 0,
 		"n":n,"lv":lv,"on":onn,"no_road":no_road,"no_power":no_power,"shop_jobs":shop_jobs,"bridges":bridges.size(),"plus":plus,"minus":minus,"due":due}
+
+# tylu "poziomów hoteli" ma gości: jeden poziom na HOTEL_POP mieszkańców
+func hotel_guests(levels: int, pop: int) -> float:
+	return minf(levels, float(pop)/HOTEL_POP)
+
+func airport_share(pop: int) -> float:
+	return minf(1.0, float(pop)/AIRPORT_POP)
 
 func take_loan(amount: int) -> String:
 	if loan > 0: return "Najpierw spłać poprzedni kredyt."
@@ -220,8 +230,9 @@ func set_tax(v: int) -> void:
 func tick() -> void:
 	# st jest aktualne (każda zmiana mapy woła calc), więc liczymy tylko raz - po miesiącu
 	month += 1
-	money += st.income
-	if loan > 0:
+	var paid: bool = money + st.income >= 0     # bez pieniędzy rata nie jest spłacona
+	money = maxi(0, money + st.income)
+	if loan > 0 and paid:
 		loan -= st.due
 		if loan <= 0:
 			loan = 0
@@ -271,6 +282,7 @@ func build(tool: String, x: int, y: int) -> String:
 		if c.t == "" and not c.p: return ""
 	elif c.t == tool: return ""
 	elif c.t not in ["","tree"]: return "To pole jest zajęte. Najpierw je zburz."
+	if tool == "doze" and money < cost: cost = 0      # bankrut może burzyć za darmo, żeby nie utknąć
 	if money < cost: return "Za mało pieniędzy. Poczekaj na podatki."
 	money -= cost
 	if tool == "pipe": c.p = true

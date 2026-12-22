@@ -31,7 +31,8 @@ func setup(m: Node3D) -> void:
 	main = m
 	var root: Control = main.top_ui.get_parent().get_parent()
 	var bar := HBoxContainer.new()
-	main.top_box.add_child(bar)
+	main.drawer.add_child(bar)
+	main.drawer.move_child(bar, 0)
 	for a in [[0,"||"],[1,"1x"],[3,"3x"]]:
 		var b: Button = main.button(a[1], set_speed.bind(a[0]), 34)
 		b.toggle_mode = true

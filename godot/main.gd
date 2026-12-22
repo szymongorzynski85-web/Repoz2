@@ -7,6 +7,7 @@ const Weather := preload("res://weather.gd")
 const Updater := preload("res://updater.gd")
 const Tycoon := preload("res://tycoon.gd")
 const Hud := preload("res://hud.gd")
+const Menu := preload("res://menu.gd")
 const MONTH := 4.0         # sekund na miesiąc przy 1x
 const N := 96
 const H := (N-1)/2.0
@@ -20,6 +21,14 @@ var weather := Weather.new()
 var updater := Updater.new()
 var tycoon := Tycoon.new()
 var hud := Hud.new()
+var menu := Menu.new()
+var ui_root: Control
+var drawer: VBoxContainer      # rozwijany pasek na górze
+var build_box: VBoxContainer   # rozwijany pasek budowania
+var menu_button: Button
+var build_button: Button
+var stats_open := false
+var last_paint := Vector2i(-1,-1)
 var timer := Timer.new()
 var speed := 1             # 0 = pauza, 1, 3
 var last_save := 0
@@ -48,7 +57,6 @@ var info: PanelContainer
 var info_box: VBoxContainer
 var top_ui: Control
 var bottom_ui: Control
-var new_armed := 0.0
 
 func style(c: String, border := "", radius := 10) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
@@ -127,7 +135,9 @@ func _ready() -> void:
 	add_child(timer)
 	progress()
 	refresh()
-	say("Zacznij od elektrowni, drogi i domów. Stuknij zamgloną wyspę, by ją kupić.")
+	menu.setup(self, ui_root)
+	menu.open()
+	get_tree().quit_on_go_back = false
 
 func month_passed() -> void:
 	game.tick()
@@ -159,6 +169,7 @@ func build_ui() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.theme = theme_()
 	layer.add_child(root)
+	ui_root = root
 	var screen := VBoxContainer.new()
 	screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -171,22 +182,46 @@ func build_ui() -> void:
 	m.add_theme_constant_override("margin_top", 26)
 	m.add_child(tv)
 	top_ui.add_child(m)
-	stat = wrap_label(15)
+	var head := HBoxContainer.new()
+	tv.add_child(head)
+	var stats_button := button("", func():
+		stats_open = not stats_open
+		refresh(), 40)
+	stats_button.clip_text = false
+	stats_button.add_theme_font_size_override("font_size", 14)
+	head.add_child(stats_button)
+	stat = wrap_label(14)
+	stats_button.add_child(stat)
+	stat.set_anchors_preset(Control.PRESET_FULL_RECT)
+	stat.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	stat.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stat.resized.connect(func(): stats_button.custom_minimum_size.y = max(40.0, stat.get_minimum_size().y+16))
+	menu_button = button("Menu ▼", func(): open_drawer(not drawer.visible), 40)
+	menu_button.size_flags_horizontal = Control.SIZE_FILL
+	menu_button.custom_minimum_size.x = 82
+	head.add_child(menu_button)
 	msg = wrap_label(13)
 	msg.add_theme_color_override("font_color", Color("#ffe08a"))
-	msg.custom_minimum_size.y = 36
-	tv.add_child(stat)
 	top_box = tv       # msg trafia do dymka nad mapą (hud.gd)
+	drawer = VBoxContainer.new()
+	drawer.visible = false
+	tv.add_child(drawer)
 	var ctl := HBoxContainer.new()
-	tv.add_child(ctl)
+	drawer.add_child(ctl)
 	for a in [["<", func(): turn(-PI/8,0,1)],[">", func(): turn(PI/8,0,1)],["▲", func(): turn(0,0.2,1)],["▼", func(): turn(0,-0.2,1)],["+", func(): turn(0,0,0.8)],["−", func(): turn(0,0,1.25)],["Widok", next_view],["Pogoda", weather.next]]:
-		var b := button(a[0], a[1], 34)
+		var b := button(a[0], a[1], 36)
 		if a[0].length() < 3:
 			b.size_flags_horizontal = Control.SIZE_FILL
 			b.custom_minimum_size.x = 34
 		else:
 			b.add_theme_font_size_override("font_size", 13)
 		ctl.add_child(b)
+	var last := HBoxContainer.new()
+	drawer.add_child(last)
+	last.add_child(button("Zapisz / wczytaj / nowa gra", func():
+		open_drawer(false)
+		game.save()
+		menu.open(), 38))
 	var gap := Control.new()
 	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -196,18 +231,24 @@ func build_ui() -> void:
 	screen.add_child(bottom_ui)
 	var bv := VBoxContainer.new()
 	bottom_ui.add_child(bv)
+	var handle := HBoxContainer.new()
+	bv.add_child(handle)
+	build_button = button("", func(): open_build(not build_box.visible), 48)
+	build_button.add_theme_font_size_override("font_size", 13)
+	build_button.size_flags_stretch_ratio = 1.7
+	handle.add_child(build_button)
+	build_box = VBoxContainer.new()
+	bv.add_child(build_box)
 	var grid := GridContainer.new()
 	grid.columns = 3
-	bv.add_child(grid)
+	build_box.add_child(grid)
 	for name_ in CAT:
 		var b := button(name_, show_cat.bind(name_), 34)
 		b.toggle_mode = true
 		grid.add_child(b)
 		tabs[name_] = b
 	row = HBoxContainer.new()
-	bv.add_child(row)
-	var foot := HBoxContainer.new()
-	bv.add_child(foot)
+	build_box.add_child(row)
 	for k in Game.T:
 		var label_: String = Game.T[k][0]
 		if Game.T[k][1] > 0: label_ += "\n%d zł" % Game.T[k][1]
@@ -217,27 +258,15 @@ func build_ui() -> void:
 		b.toggle_mode = true
 		b.add_theme_font_size_override("font_size", 13)
 		buttons[k] = b
-	for k in ["up","doze","pan"]: foot.add_child(buttons[k])
-	var nb := button("Od nowa", func(): pass, 48)
-	nb.pressed.connect(func():
-		if Time.get_ticks_msec() - new_armed > 3000:
-			new_armed = Time.get_ticks_msec(); nb.text = "Na pewno?"
-			get_tree().create_timer(3).timeout.connect(func(): nb.text = "Od nowa")
-			return
-		game.fresh(); sel = Vector2i(-1,-1); nb.text = "Od nowa"; hud.reset(); progress(); refresh(); game.save())
-	foot.add_child(nb)
+	for k in ["up","doze","pan"]: handle.add_child(buttons[k])
 	add_child(updater)
-	update_button = button(updater.idle_text(), func():
-		game.save()
-		updater.press(), 32)
-	update_button.add_theme_font_size_override("font_size", 12)
-	bv.add_child(update_button)
 	updater.status.connect(func(text, available):
-		update_button.text = text
+		var b: Button = menu.update_button
+		b.text = text
 		for s in ["normal","hover","pressed"]:
-			if available: update_button.add_theme_stylebox_override(s, style("#2e8b57","#8fe3b0"))
-			else: update_button.remove_theme_stylebox_override(s)
-		if available: say("Jest nowa wersja gry. Stuknij zielony przycisk na dole."))
+			if available: b.add_theme_stylebox_override(s, style("#2e8b57","#8fe3b0"))
+			else: b.remove_theme_stylebox_override(s)
+		if available: say("Jest nowa wersja gry. Otwórz Menu i zapisy, by ją pobrać."))
 	updater.check.call_deferred()
 	var pad := Control.new(); pad.custom_minimum_size.y = 12
 	bv.add_child(pad)
@@ -257,10 +286,31 @@ func show_cat(name_: String) -> void:
 	for k in CAT[name_]: row.add_child(buttons[k])
 	for n in tabs: tabs[n].button_pressed = n == name_
 
+func open_drawer(on: bool) -> void:
+	drawer.visible = on
+	menu_button.text = "Menu ▲" if on else "Menu ▼"
+
+func open_build(on: bool) -> void:
+	build_box.visible = on
+	build_label()
+
+func build_label() -> void:
+	var name_: String = Game.T[tool][0]
+	var cost: int = Game.T[tool][1]
+	build_button.text = "%s Buduj\n%s%s" % ["▼" if build_box.visible else "▲", name_, "  %d zł" % cost if cost > 0 else ""]
+
+# po wczytaniu lub nowej grze
+func world_changed() -> void:
+	sel = Vector2i(-1,-1)
+	hud.reset()
+	progress()
+	refresh()
+
 func pick_tool(k: String) -> void:
 	tool = k
 	sel = Vector2i(-1,-1)
 	for n in buttons: buttons[n].button_pressed = n == k
+	build_label()
 	say({"pan":"Stuknij budynek, by zobaczyć statystyki. Przeciągaj, by przesuwać mapę.","up":"Stuknij budynek, by go ulepszyć (maks. poziom 3).","pipe":"Przeciągaj, by kłaść rury. Mogą iść pod drogą.","pump":"Postaw przy rzece i połącz rurami z domami.","sew":"Połącz rurami z domami, by odbierać ścieki.","road":"Przeciągaj palcem, by rysować drogę. Dwoma palcami przesuwasz i obracasz."}.get(k,""))
 	refresh()
 
@@ -270,7 +320,10 @@ func say(text: String) -> void:
 
 func refresh() -> void:
 	var s := game.st
-	stat.text = "%d zł   %s%d/mies.   Ludzie %d   Praca %d\nPrąd %d/%d   Woda %d/%d   Kanal. %d/%d\nZadowolenie %d%%   Miesiąc %d" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, s.happy, game.month]
+	stat.text = "%d zł  %s%d/mies.\nLudzie %d  Zadow. %d%%  %s" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, s.happy, "▲" if stats_open else "▼"]
+	if stats_open:
+		stat.text += "\nPraca %d  Prąd %d/%d\nWoda %d/%d  Kanalizacja %d/%d\nMiesiąc %d" % [s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, game.month]
+	build_label()
 	world.sync(tool)
 	hud.refresh()
 	show_info()
@@ -357,6 +410,33 @@ func act(c: Vector2i) -> void:
 	else:
 		show_info()
 
+# pola między poprzednim a obecnym dotykiem (bok w bok), żeby szybki ruch nie zostawiał dziur
+static func line_cells(a: Vector2i, b: Vector2i) -> Array:
+	var out := []
+	var d := (b - a).abs()
+	var step := (b - a).sign()
+	var c := a
+	var ix := 0
+	var iy := 0
+	while ix < d.x or iy < d.y:
+		if iy >= d.y or (ix < d.x and (0.5+ix)/d.x < (0.5+iy)/d.y):
+			c.x += step.x
+			ix += 1
+		else:
+			c.y += step.y
+			iy += 1
+		out.append(c)
+	return out
+
+func paint_to(c: Vector2i) -> void:
+	if c.x < 0 or c == last_paint: return
+	if last_paint.x < 0:
+		act(c)
+	else:
+		act(last_paint)
+		for p in line_cells(last_paint, c): act(p)
+	last_paint = c
+
 func is_paint() -> bool:
 	return tool in ["road","doze","pipe"] or tool.begins_with("b")
 
@@ -365,6 +445,7 @@ func two() -> Array:
 	return [a[0].distance_to(a[1]), (a[1]-a[0]).angle(), (a[0].y+a[1].y)/2]
 
 func _unhandled_input(ev: InputEvent) -> void:
+	if menu.screen.visible: return
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
 			if touches.is_empty():
@@ -372,6 +453,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 				multi = false
 			touches[ev.index] = ev.position
 			if touches.size() > 1: multi = true
+			else: last_paint = ground_pick(ev.position)
 		elif touches.has(ev.index):
 			touches.erase(ev.index)
 			if not multi and (moved <= 14 or is_paint()):
@@ -389,7 +471,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			# dwa palce: przesuwanie mapy
 			move(d*0.5)
 		elif not multi:
-			if is_paint(): act(ground_pick(ev.position))
+			if is_paint(): paint_to(ground_pick(ev.position))
 			elif moved > 14: move(d)
 
 func line(a: String, b: String) -> void:
@@ -437,8 +519,12 @@ func show_info() -> void:
 			else:
 				line("Miejsca pracy", str(Game.JOBS[t]*l if q.on else 0))
 				line("Dochód z pracy", "do %d zł/mies." % (roundi(Game.JOBS[t]*l*1.5*game.tax/10.0) if q.on else 0))
-			if t == "hotel": line("Goście", "%d zł/mies." % (l*(50 if game.st.airport else 25) if q.on else 0))
-			if t == "airport": line("Loty", "%d zł/mies." % (l*60 if q.on else 0))
+			if t == "hotel":
+				var full: float = game.hotel_guests(game.st.lv.hotel, game.st.pop) / maxf(1.0, game.st.lv.hotel)
+				line("Obłożenie", "%d%%" % roundi(full*100))
+				line("Goście", "%d zł/mies." % (roundi(l*(50 if game.st.airport else 25)*full) if q.on else 0))
+				line("Utrzymanie", "%d zł/mies." % (l*Game.HOTEL_COST))
+			if t == "airport": line("Loty", "%d zł/mies." % (roundi(l*60*game.airport_share(game.st.pop)) if q.on else 0))
 		if t == "power" or t == "wind": line("Moc", str((30 if t == "power" else 10)*l))
 		if t == "pump" or t == "sew": line("Wydajność", str(30*l))
 		if t == "park": line("Zadowolenie", "+%d%%" % (4*l))
@@ -462,5 +548,13 @@ func place_info() -> void:
 	info.position = Vector2(clampf(x, 4, view.x-s.x-4), y)
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		# przycisk "wstecz" w telefonie: otwiera menu, a w menu wychodzi z gry
+		if menu.screen.visible:
+			game.save()
+			get_tree().quit()
+		else:
+			game.save()
+			menu.open()
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
 		if not game.g.is_empty(): game.save()

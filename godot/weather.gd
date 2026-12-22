@@ -15,6 +15,9 @@ var sky_mat := ShaderMaterial.new()
 var cloud_mat := ShaderMaterial.new()
 var clouds := MeshInstance3D.new()
 var rain: MultiMeshInstance3D
+const Planet := preload("res://planet.gd")
+var air := MeshInstance3D.new()
+var air_mat := ShaderMaterial.new()
 var snow: MultiMeshInstance3D
 var kind := 0
 var now := {}
@@ -49,17 +52,32 @@ func setup(sun_: DirectionalLight3D, env_: Environment) -> void:
 	env.background_mode = Environment.BG_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	cloud_mat.shader = load("res://shaders/clouds.gdshader")
-	var p := PlaneMesh.new()
-	p.size = Vector2(160, 160)
-	p.material = cloud_mat
-	clouds.mesh = p
-	clouds.position.y = 8.0
+	clouds.mesh = shell(Planet.R + 5.0, cloud_mat)
+	clouds.position = Planet.CENTER
+	air_mat.shader = load("res://shaders/air.gdshader")
+	air.mesh = shell(Planet.R + 3.5, air_mat)
+	air.position = Planet.CENTER
+	air.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(air)
 	clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(clouds)
 	rain = drops(Vector3(0.007, 0.26, 0.007), 1600, 11.0, 0.0, Color(0.75, 0.85, 1.0, 0.45))
 	snow = drops(Vector3(0.045, 0.045, 0.045), 1400, 1.1, 0.25, Color(1, 1, 1, 0.92))
 	now = KINDS[0].duplicate()
 	apply(0.0, 24.0, 0.0, 0.0)
+
+func shell(radius: float, m: Material) -> SphereMesh:
+	var s := SphereMesh.new()
+	s.radius = radius
+	s.height = radius*2
+	s.radial_segments = 96
+	s.rings = 48
+	s.material = m
+	return s
+
+# 0 = blisko ziemi, 1 = widok całego globu
+static func space(dist: float) -> float:
+	return smoothstep(70.0, 170.0, dist)
 
 func drops(size: Vector3, count: int, speed: float, sway: float, color: Color) -> MultiMeshInstance3D:
 	var m := ShaderMaterial.new()
@@ -80,7 +98,7 @@ func drops(size: Vector3, count: int, speed: float, sway: float, color: Color) -
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = mm
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.custom_aabb = AABB(Vector3(-12,-13,-12), Vector3(24,38,24))
+	node.custom_aabb = AABB(Vector3(-60,-60,-60), Vector3(120,100,120))
 	add_child(node)
 	return node
 
@@ -126,7 +144,12 @@ func apply(dt: float, dist: float, vx: float, vz: float, snap := false) -> void:
 	var horizon := (now.hor as Color).lerp(Color("#1c2a50"), n).lerp(Color("#f08a58"), dusk*0.65)
 	sky_mat.set_shader_parameter("top_color", (now.top as Color).lerp(Color("#0a1230"), n))
 	sky_mat.set_shader_parameter("horizon_color", horizon)
-	env.fog_enabled = now.fog > 0.0005
+	var far := space(dist)
+	sky_mat.set_shader_parameter("space", far)
+	sky_mat.set_shader_parameter("up", Planet.frame(Vector3(vx,0,vz)).y)
+	air_mat.set_shader_parameter("fade", far)
+	air.visible = far > 0.01
+	env.fog_enabled = now.fog > 0.0005 and far < 0.5
 	env.fog_light_color = horizon
 	env.fog_density = now.fog * clamp(30.0/dist, 0.2, 2.0)
 	env.fog_sky_affect = 0.3
@@ -134,7 +157,7 @@ func apply(dt: float, dist: float, vx: float, vz: float, snap := false) -> void:
 	RenderingServer.global_shader_parameter_set("wet_amt", wet)
 	RenderingServer.global_shader_parameter_set("snow_amt", cold)
 	RenderingServer.global_shader_parameter_set("lamps", maxf(clampf((1.6-now.sun)*0.9, 0.0, 1.0)*0.7, smoothstep(0.3, 0.75, n)))
-	cloud_mat.set_shader_parameter("fade", smoothstep(32.0, 75.0, dist)*0.8)
+	cloud_mat.set_shader_parameter("fade", smoothstep(32.0, 75.0, dist)*lerpf(0.8, 0.5, far))
 	cloud_mat.set_shader_parameter("light", clamp(0.35+now.sun*0.35, 0.4, 1.0)*(1.0 - n*0.7))
 	clouds.visible = dist > 32.0
 	var spread := clampf(dist/24.0, 0.6, 3.0)

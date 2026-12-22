@@ -1,5 +1,6 @@
 // Woda: fale, odblaski i kręgi od deszczu
 shader_type spatial;
+#include "res://shaders/planet.gdshaderinc"
 
 global uniform float snow_amt;
 global uniform float wet_amt;
@@ -10,6 +11,7 @@ varying vec3 wpos;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(bend_point(wpos), 1.0)).xyz;
 }
 
 float wave(vec2 p) {
@@ -22,7 +24,7 @@ void fragment() {
 	float e = 0.12;
 	float h = wave(wpos.xz);
 	vec3 n = normalize(vec3((h - wave(wpos.xz + vec2(e, 0.0))) * 1.6, 1.0, (h - wave(wpos.xz + vec2(0.0, e))) * 1.6));
-	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	NORMAL = normalize((VIEW_MATRIX * vec4(bend_dir(wpos, n), 0.0)).xyz);
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
 	vec3 deep = mix(vec3(0.012, 0.07, 0.13), vec3(0.03, 0.14, 0.2), clamp(h - 0.6, 0.0, 1.0));
 	vec3 base = mix(deep, mix(vec3(0.3, 0.55, 0.75), vec3(0.3, 0.34, 0.38), cloud_cover), fres);

@@ -1,11 +1,14 @@
 // Woda w basenach: falowanie i pęcherze z pianą (ilość piany w alfie koloru: 1 - piana)
 shader_type spatial;
+#include "res://shaders/planet.gdshaderinc"
 global uniform sampler2D cloud_noise;
 global uniform float snow_amt;
 varying vec3 wpos;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(bend_point(wpos), 1.0)).xyz;
+	NORMAL = transpose(mat3(MODEL_MATRIX)) * normalize(bend_dir(wpos, normalize(MODEL_NORMAL_MATRIX * NORMAL)));
 }
 
 void fragment() {

@@ -8,12 +8,13 @@ const Updater := preload("res://updater.gd")
 const Tycoon := preload("res://tycoon.gd")
 const Hud := preload("res://hud.gd")
 const Menu := preload("res://menu.gd")
+const Planet := preload("res://planet.gd")
 const MONTH := 4.0         # sekund na miesiąc przy 1x
 const N := 96
 const H := (N-1)/2.0
 const CAT := {"Dom i drogi":["road","house","shop","park"],"Prąd i fabryki":["power","fac"],"Usługi":["fire","kinder","school","clinic"],"Woda i wiatr":["pipe","pump","sew","wind"],"Biznes":["office","hotel","airport"],"Mosty":["bwood","bstone","bsteel","bsusp"]}
 const CARE := ["school","kinder","clinic","fire"]
-const VIEWS := [["Ukośny",0.75,34.0],["Z góry",1.54,120.0],["Z ulicy",0.2,9.0]]
+const VIEWS := [["Ukośny",0.75,34.0],["Z góry",1.54,120.0],["Z ulicy",0.2,9.0],["Glob",1.5,330.0]]
 
 var game := Game.new()
 var world := World.new()
@@ -337,17 +338,25 @@ func next_view() -> void:
 func turn(dyaw: float, dp: float, z: float) -> void:
 	yaw += dyaw
 	pitch = clamp(pitch+dp, 0.15, 1.54)
-	dist = clamp(dist*z, 4, 220)
+	dist = clamp(dist*z, 4, 330)
 
 func move(d: Vector2) -> void:
-	var k := dist*0.0017
+	var k := minf(dist, 130.0)*0.0017
 	vx = clamp(vx - cos(yaw)*d.x*k - sin(yaw)*d.y*k, -46, 46)
 	vz = clamp(vz + sin(yaw)*d.x*k - cos(yaw)*d.y*k, -46, 46)
 
 func place_camera() -> void:
 	var h := cos(pitch)*dist
-	cam.position = Vector3(vx + sin(yaw)*h, sin(pitch)*dist, vz + cos(yaw)*h)
-	cam.look_at(Vector3(vx,0,vz))
+	# im dalej, tym bardziej patrzymy z góry na środek globu (przesuwanie obraca wtedy Ziemię)
+	var w := smoothstep(45.0, 190.0, dist)
+	var p := lerpf(pitch, 1.52, w)
+	h = cos(p)*dist
+	var q := Planet.frame(Vector3(vx,0,vz))
+	var target := Planet.bend(Vector3(vx,0,vz)) - q.y*(w*Planet.R)
+	cam.position = target + q*Vector3(sin(yaw)*h, sin(p)*dist, cos(yaw)*h)
+	cam.look_at(target, q.y)
+	cam.near = clampf(dist*0.01, 0.05, 2.0)
+	sun.basis = q*Basis.from_euler(Vector3(-0.72, -0.35, 0))
 
 func _process(dt: float) -> void:
 	place_camera()
@@ -356,15 +365,13 @@ func _process(dt: float) -> void:
 	world.animate(dt*speed)
 	mark.visible = sel.x >= 0
 	if sel.x >= 0:
-		mark.position = Vector3(sel.x-H, 0.05, sel.y-H)
+		mark.transform = Planet.place(Vector3(sel.x-H, 0.05, sel.y-H))
 		place_info()
 
 func ground_pick(pos: Vector2) -> Vector2i:
-	var o := cam.project_ray_origin(pos)
-	var d := cam.project_ray_normal(pos)
-	if d.y >= -0.001: return Vector2i(-1,-1)
-	var p := o + d*(-o.y/d.y)
-	var c := Vector2i(floori(p.x + N/2.0), floori(p.z + N/2.0))
+	var p := Planet.pick(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+	if p.x == INF: return Vector2i(-1,-1)
+	var c := Vector2i(floori(p.x + N/2.0), floori(p.y + N/2.0))
 	return c if game.inside(c.x,c.y) else Vector2i(-1,-1)
 
 # stuknięcie w bryłę budynku (także w dach wysokiego)
@@ -376,10 +383,14 @@ func building_pick(pos: Vector2) -> Vector2i:
 	for i in world.heights:
 		var h: float = world.heights[i]
 		if h <= 0.05: continue
-		var box := AABB(Vector3(i%N-H-0.4, 0, i/N-H-0.4), Vector3(0.8, h, 0.8))
-		var hit = box.intersects_ray(o, d)
-		if hit != null and o.distance_to(hit) < best:
-			best = o.distance_to(hit)
+		var t := Planet.place(Vector3(i%N-H, 0, i/N-H))
+		# budynki po drugiej stronie globu są zasłonięte
+		if t.basis.y.dot(o - t.origin) <= 0.0: continue
+		var lo: Vector3 = t.affine_inverse()*o
+		var ld: Vector3 = t.basis.inverse()*d
+		var hit = AABB(Vector3(-0.4, 0, -0.4), Vector3(0.8, h, 0.8)).intersects_ray(lo, ld)
+		if hit != null and lo.distance_to(hit) < best:
+			best = lo.distance_to(hit)
 			out = Vector2i(i%N, i/N)
 	return out
 
@@ -498,7 +509,10 @@ func show_info() -> void:
 	var r := game.region(sel.x, sel.y)
 	var ok := func(v): return "tak" if v else "brak"
 	if game.locked(r):
-		line("Wyspa " + Game.NAMES[r], "%d×%d" % [Game.ISL[r].size.x, Game.ISL[r].size.y])
+		var fields := 0
+		for k in Game.N*Game.N:
+			if Game.shape(k % Game.N, k / Game.N) == r: fields += 1
+		line("Wyspa " + Game.NAMES[r], "%d pól" % fields)
 		info_box.add_child(button("Kup za %d zł" % Game.PRICE[game.own.size()], func():
 			say(game.buy(r))
 			if not game.locked(r): sel = Vector2i(-1,-1)
@@ -540,7 +554,7 @@ func show_info() -> void:
 
 func place_info() -> void:
 	if not info.visible: return
-	var p := cam.unproject_position(Vector3(sel.x-H, 0.5, sel.y-H))
+	var p := cam.unproject_position(Planet.bend(Vector3(sel.x-H, 0.5, sel.y-H)))
 	var view: Vector2 = info.get_parent_control().size
 	var s := info.size
 	var x := p.x+30 if p.x + 30 + s.x < view.x else p.x-30-s.x

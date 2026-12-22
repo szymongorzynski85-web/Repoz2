@@ -32,7 +32,7 @@ func pool(mesh: Mesh) -> MultiMeshInstance3D:
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = mm
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.custom_aabb = AABB(Vector3(-90,-1,-90), Vector3(180,8,180))
+	node.custom_aabb = AABB(Vector3(-60,-60,-60), Vector3(120,75,120))
 	add_child(node)
 	return node
 

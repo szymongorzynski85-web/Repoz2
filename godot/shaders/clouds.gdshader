@@ -9,7 +9,8 @@ global uniform sampler2D cloud_noise;
 varying vec3 wpos;
 
 void vertex() {
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 d = normalize(VERTEX);
+	wpos = (d + vec3(d.y * 0.35, 0.0, -d.y * 0.2)) * 45.0;
 }
 
 void fragment() {

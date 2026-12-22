@@ -31,7 +31,36 @@ var loan := 0              # pozostały dług
 var loan_pay := 0          # rata kapitałowa na miesiąc
 var ty := {}               # cele, ranga, osiągnięcia, zdarzenia (tycoon.gd)
 
+static var shape_cache := PackedInt32Array()
+
+# nieregularny zarys wysp (stały, taki sam w każdej grze); -1 = morze
+static func shape(x: int, y: int) -> int:
+	if shape_cache.is_empty():
+		shape_cache.resize(N*N)
+		shape_cache.fill(-1)
+		for r in ISL.size():
+			var rc: Rect2i = ISL[r]
+			var half := Vector2(rc.size)/2.0
+			var mid := Vector2(rc.position) + half
+			# o jedno pole poza prostokąt, żeby między wyspami zawsze zostało morze
+			var area: Rect2i = rc.grow(1).intersection(Rect2i(0, 0, N, N))
+			var s := 1.7 + r*2.39
+			for py in range(area.position.y, area.end.y):
+				for px in range(area.position.x, area.end.x):
+					var d := (Vector2(px+0.5, py+0.5) - mid)/half
+					var a := d.angle()
+					var far := pow(pow(absf(d.x), 3.0) + pow(absf(d.y), 3.0), 1.0/3.0)
+					var edge := 0.96 + 0.09*sin(3*a+s) + 0.07*sin(5*a+s*2.3) + 0.045*sin(8*a+s*4.1) + 0.03*sin(13*a+s*7.0)
+					if far <= edge: shape_cache[py*N+px] = r
+	return shape_cache[y*N+x]
+
 func region(x: int, y: int) -> int:
+	var s := shape(x, y)
+	if s >= 0: return s
+	return old_region(x, y)
+
+# dawne prostokątne wyspy (stare zapisy mogą mieć tam budynki)
+static func old_region(x: int, y: int) -> int:
 	for r in ISL.size():
 		if ISL[r].has_point(Vector2i(x,y)): return r
 	return -1
@@ -64,7 +93,7 @@ func fresh() -> void:
 	ty = {}
 	for y in N:
 		for x in N:
-			var r := region(x,y)
+			var r := shape(x,y)
 			var t := "water"
 			if r >= 0 and not (r == 0 and abs(x - 55 - roundi(3.0*sin((y-32)/4.0))) < 2):
 				var chance := 0.1 if r > 0 else (0.35 if x < 29 or y < 29 else 0.05)
@@ -89,6 +118,7 @@ func load_game(path := SAVE) -> void:
 				c.p = bool(a[2])
 				c.br = a[3]
 				g.append(c)
+			reshape()
 			money = int(d.money)
 			month = int(d.month)
 			own = []
@@ -101,6 +131,17 @@ func load_game(path := SAVE) -> void:
 			calc()
 			return
 	fresh()
+
+# dopasowanie zapisu do zarysu wysp: puste rogi stają się morzem, wypustki lądem.
+# Wszystko, co gracz zbudował, zostaje na swoim miejscu.
+func reshape() -> void:
+	for i in g.size():
+		var c: Dictionary = g[i]
+		if c.br != "" or c.p: continue
+		var m := shape(i % N, i / N)
+		var old := old_region(i % N, i / N)
+		if m < 0 and old >= 0 and (c.t == "" or c.t == "tree"): c.t = "water"
+		elif m >= 0 and old < 0 and c.t == "water": c.t = ""
 
 func near(i: int) -> Array:
 	var a := [i]

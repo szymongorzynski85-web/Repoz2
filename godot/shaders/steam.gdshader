@@ -2,6 +2,7 @@
 // Instancja: skala X = 1 + faza, skala Y = wysokość wznoszenia, kolor z przezroczystością
 shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, shadows_disabled, cull_disabled;
+#include "res://shaders/planet.gdshaderinc"
 
 global uniform float lamps;
 global uniform sampler2D cloud_noise;
@@ -20,7 +21,7 @@ void vertex() {
 	base.x += age * age * 0.55 + sin(TIME * 0.9 + seed * 20.0) * 0.04 * age;
 	base.z -= age * age * 0.25;
 	// kwadrat zawsze zwrócony do kamery
-	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], vec4(base, 1.0));
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], vec4(bend_point(base), 1.0));
 	VERTEX *= size;
 }
 

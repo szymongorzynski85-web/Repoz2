@@ -2,6 +2,7 @@
 // reszta kolorów jest zapisana w UV (r,g) i UV2 (b, numer części).
 // Numery: 0 stały, 1 lakier, 2 reflektor, 3 światło tylne, 4 szyba, 5 noga/skrzydło
 shader_type spatial;
+#include "res://shaders/planet.gdshaderinc"
 
 // 0 stoi (ruch z CPU), 1 pieszy po chodniku, 2 dziecko w kółko, 3 łódka na rzece,
 // 4 żaglówka, 5 ptak, 6 samolot startujący
@@ -12,6 +13,7 @@ global uniform float wet_amt;
 
 varying flat float part;
 varying vec3 fixed_col;
+varying float up_;
 
 vec2 turn(vec2 v, float a) {
 	return vec2(v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a));
@@ -88,12 +90,16 @@ void vertex() {
 		VERTEX.z += z;
 		VERTEX.y += y;
 	}
+	up_ = normalize(MODEL_NORMAL_MATRIX * NORMAL).y;
+	vec3 fp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(bend_point(fp), 1.0)).xyz;
+	NORMAL = transpose(mat3(MODEL_MATRIX)) * normalize(bend_dir(fp, normalize(MODEL_NORMAL_MATRIX * NORMAL)));
 }
 
 void fragment() {
 	vec3 c = part == 1.0 ? COLOR.rgb : fixed_col;
 	vec3 base = pow(c, vec3(2.2));
-	float up = smoothstep(0.55, 0.9, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y);
+	float up = smoothstep(0.55, 0.9, up_);
 	base = mix(base, vec3(0.8, 0.84, 0.9), snow_amt * up * 0.55);
 	base *= 1.0 - 0.25 * wet_amt;
 	ALBEDO = base;

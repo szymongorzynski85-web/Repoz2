@@ -1,6 +1,7 @@
 // Budynki, teren, drogi: cieniowanie przy ziemi, cienie chmur, śnieg, mokro,
 // a dla brył z kodu także okna, lampy i proste animacje (numer w alfie koloru)
 shader_type spatial;
+#include "res://shaders/planet.gdshaderinc"
 
 uniform sampler2D tex : source_color, hint_default_white, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D brick_tex : source_color, hint_default_white, repeat_enable, filter_linear_mipmap;
@@ -80,6 +81,9 @@ void vertex() {
 	}
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnorm = normalize(mat3(MODEL_MATRIX) * NORMAL);
+	// efekty liczymy na płaskiej mapie, a dopiero obraz nawijamy na kulę
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(bend_point(wpos), 1.0)).xyz;
+	NORMAL = transpose(mat3(MODEL_MATRIX)) * normalize(bend_dir(wpos, normalize(MODEL_NORMAL_MATRIX * NORMAL)));
 }
 
 void fragment() {

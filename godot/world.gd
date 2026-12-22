@@ -34,6 +34,11 @@ const AGENT := preload("res://shaders/agent.gdshader")
 const Shapes := preload("res://shapes.gd")
 const Civic := preload("res://civic.gd")
 const Life := preload("res://life.gd")
+const Planet := preload("res://planet.gd")
+var grass: ShaderMaterial
+var sand: ShaderMaterial
+var ground := Node3D.new()
+var ground_key := 0
 const CARS := ["sedan","hatch","van","truck","bus","taxi","police","ambulance","firetruck"]
 const NO_SHADOW := ["blob","water","pad","glow","steam","spray","stars1","stars2","sign_sklep","sign_hotel","basin","basin_box","pipe","siren","blink","spark","screen","kid"]
 var life: Node3D
@@ -175,7 +180,7 @@ func _init_meshes() -> void:
 	meshes.plane = Shapes.plane(am)
 	meshes.flyer = Shapes.plane(agent(6))
 	meshes.flyer.custom_aabb = AABB(Vector3(-0.4,-0.1,-0.4), Vector3(0.8,4,10))
-	var pm := mat(Color.WHITE, null, true); pm.no_depth_test = true; pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED; pm.render_priority = 1
+	var pm := shader_mat("res://shaders/pipe.gdshader"); pm.render_priority = 1
 	meshes.pipe = box_mesh(pm)
 	for i in 3:
 		var p := PlaneMesh.new(); p.size = Vector2.ONE; p.material = solid(Color.WHITE, load("res://tex/road%d.jpg" % i))
@@ -200,21 +205,12 @@ func _init_meshes() -> void:
 func setup(g: Game) -> void:
 	game = g
 	_init_meshes()
-	var grass := solid(Color.WHITE, noise_tex(Color("#46702f"), Color("#7c9c48"), 0.012))
+	grass = solid(Color.WHITE, noise_tex(Color("#46702f"), Color("#7c9c48"), 0.012))
 	grass.set_shader_parameter("world_uv", 1.0/14.0)
-	for r in Game.ISL:
-		var m := MeshInstance3D.new()
-		var b := BoxMesh.new(); b.size = Vector3(r.size.x, 0.3, r.size.y); b.material = grass
-		m.mesh = b
-		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		m.position = Vector3(r.position.x + (r.size.x-1)/2.0 - H, -0.15, r.position.y + (r.size.y-1)/2.0 - H)
-		add_child(m)
-	var sea := MeshInstance3D.new()
-	var p := PlaneMesh.new(); p.size = Vector2(700,700)
-	p.material = meshes.water.material
-	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	sea.mesh = p; sea.position.y = -0.12
-	add_child(sea)
+	sand = solid(Color.WHITE, noise_tex(Color("#8f7a4e"), Color("#b5a072"), 0.05, 256))
+	sand.set_shader_parameter("world_uv", 1.0/3.0)
+	add_child(ground)
+	globe()
 	add_child(veil)
 	life = Life.new()
 	add_child(life)
@@ -223,6 +219,139 @@ func setup(g: Game) -> void:
 func rnd(x: int, y: int, k := 0) -> float:
 	var v := sin(x*127.1 + y*311.7 + k*74.7)*43758.5
 	return v - floor(v)
+
+# --- glob i wyspy ---
+func globe() -> void:
+	var ocean := MeshInstance3D.new()
+	var s := SphereMesh.new()
+	s.radius = Planet.R - 0.12
+	s.height = s.radius*2
+	s.radial_segments = 160
+	s.rings = 80
+	s.material = shader_mat("res://shaders/ocean.gdshader")
+	ocean.mesh = s
+	ocean.position = Planet.CENTER
+	ocean.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ocean)
+
+# pole, pod którym rysujemy trawę: zarys wyspy i wszystko, co zbudowano poza nim
+func is_land(x: int, y: int) -> bool:
+	if not game.inside(x, y): return false
+	if Game.shape(x, y) >= 0: return true
+	var q: Dictionary = game.g[y*N+x]
+	return q.br == "" and q.t != "water"
+
+func tri(st: SurfaceTool, pts: Array, alpha := [1.0,1.0,1.0]) -> void:
+	# Godot: przód trójkąta jest nawinięty zgodnie z ruchem wskazówek zegara
+	var order := [0,1,2]
+	if (pts[1]-pts[0]).cross(pts[2]-pts[0]).y > 0: order = [0,2,1]
+	for k in order:
+		st.set_normal(Vector3.UP)
+		st.set_color(Color(1,1,1,alpha[k]))
+		st.set_uv(Vector2(pts[k].x, pts[k].z))
+		st.add_vertex(pts[k])
+
+func quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, al := [1.0,1.0,1.0,1.0]) -> void:
+	tri(st, [a,b,c], [al[0],al[1],al[2]])
+	tri(st, [a,c,d], [al[0],al[2],al[3]])
+
+# trawa na polach, a wokół brzegu wygładzona, nieregularna plaża i płycizna
+func terrain() -> void:
+	var land := PackedByteArray()
+	land.resize(N*N)
+	for i in N*N: land[i] = 1 if is_land(i % N, i / N) else 0
+	var key := hash(land)
+	if key == ground_key: return
+	ground_key = key
+	veil_key = ""
+	for c in ground.get_children(): c.queue_free()
+	var next := {}       # róg brzegu -> następny róg (ląd po prawej stronie)
+	var side := [[Vector2i(0,-1), Vector2i(0,0), Vector2i(1,0)], [Vector2i(1,0), Vector2i(1,0), Vector2i(1,1)],
+		[Vector2i(0,1), Vector2i(1,1), Vector2i(0,1)], [Vector2i(-1,0), Vector2i(0,1), Vector2i(0,0)]]
+	for y in N:
+		for x in N:
+			if land[y*N+x] == 0: continue
+			for s in side:
+				var nx: int = x+s[0].x
+				var ny: int = y+s[0].y
+				if game.inside(nx, ny) and land[ny*N+nx] == 1: continue
+				var a: Vector2i = Vector2i(x,y)+s[1]
+				if not next.has(a): next[a] = []
+				next[a].append(Vector2i(x,y)+s[2])
+	# obwody wysp
+	var beach := SurfaceTool.new()
+	beach.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var shallow := SurfaceTool.new()
+	shallow.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var moved := {}      # róg brzegu -> wygładzone położenie (dla trawy)
+	while not next.is_empty():
+		var start: Vector2i = next.keys()[0]
+		var loop: Array = []
+		var p := start
+		while next.has(p):
+			var q: Vector2i = next[p].pop_back()
+			if next[p].is_empty(): next.erase(p)
+			loop.append(p)
+			p = q
+		var n := loop.size()
+		var coast := soften(loop.map(func(v): return Vector2(v) - Vector2(48,48)), 3)
+		var out: Array = []
+		var deep: Array = []
+		for i in n:
+			var along: Vector2 = (coast[(i+2)%n] - coast[(i+n-2)%n]).normalized()
+			var away := Vector2(along.y, -along.x)
+			var v: Vector2 = loop[i]
+			var w := 0.5 + 0.25*sin(v.x*0.9 + v.y*0.53) + 0.15*sin(v.x*0.37 - v.y*1.31)
+			out.append(coast[i] + away*w)
+			deep.append(coast[i] + away*(w+0.9))
+			moved[loop[i]] = coast[i]
+		out = soften(out, 3)
+		deep = soften(deep, 8)
+		for i in n:
+			var j := (i+1) % n
+			var a := Vector3(coast[i].x, 0.0, coast[i].y)
+			var b := Vector3(coast[j].x, 0.0, coast[j].y)
+			var c := Vector3(out[j].x, -0.11, out[j].y)
+			var d := Vector3(out[i].x, -0.11, out[i].y)
+			quad(beach, a, b, c, d)
+			quad(shallow, d, c, Vector3(deep[j].x, -0.1, deep[j].y), Vector3(deep[i].x, -0.1, deep[i].y), [1.0,1.0,0.0,0.0])
+	var corner := func(cx: int, cy: int) -> Vector3:
+		var v: Vector2 = moved.get(Vector2i(cx,cy), Vector2(cx-48, cy-48))
+		return Vector3(v.x, 0, v.y)
+	var top := {}        # sektor -> SurfaceTool
+	for y in N:
+		for x in N:
+			if land[y*N+x] == 0: continue
+			var c := (y/CH)*100 + x/CH
+			if not top.has(c):
+				top[c] = SurfaceTool.new()
+				top[c].begin(Mesh.PRIMITIVE_TRIANGLES)
+			quad(top[c], corner.call(x,y), corner.call(x+1,y), corner.call(x+1,y+1), corner.call(x,y+1))
+	for c in top:
+		var from := Vector3((c%100)*CH-H-1, -0.2, (c/100)*CH-H-1)
+		land_mesh(top[c], grass, Planet.bounds(from, from+Vector3(CH+2, 0.4, CH+2)))
+	var everywhere := Planet.bounds(Vector3(-49,-0.2,-49), Vector3(49,0.2,49))
+	land_mesh(beach, sand, everywhere)
+	var water := shader_mat("res://shaders/flat.gdshader")
+	water.set_shader_parameter("color", Color(0.1, 0.5, 0.55, 0.45))
+	land_mesh(shallow, water, everywhere)
+
+# wygładzanie zamkniętej linii brzegowej
+func soften(pts: Array, passes: int) -> Array:
+	var n := pts.size()
+	for k in passes:
+		var out: Array = []
+		for i in n: out.append(pts[(i+n-1)%n]*0.25 + pts[i]*0.5 + pts[(i+1)%n]*0.25)
+		pts = out
+	return pts
+
+func land_mesh(st: SurfaceTool, m: Material, box: AABB) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	mi.custom_aabb = box
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ground.add_child(mi)
 
 # --- budowanie listy brył dla jednego pola ---
 var cur: Array
@@ -306,10 +435,10 @@ func model(i: int, pipes_view: bool) -> void:
 	face = Basis()
 	org = Vector3(x-H, 0, y-H)
 	var holder := Node3D.new()
-	holder.position = org
+	holder.transform = Planet.place(org)
 	var top := 0.0
 	match t:
-		"water":
+		"water" when Game.shape(x, y) >= 0:
 			put("water", Vector3(1, 0.012, 1), "#ffffff", 0, -0.002, 0)
 			for d in Game.DIRS:
 				var nx: int = x+d.x
@@ -496,6 +625,7 @@ func sync(tool: String) -> void:
 		model(i, pv)
 		dirty[(i/N/CH)*100 + (i%N)/CH] = true
 	for c in dirty: bake(c)
+	terrain()
 	locks()
 	traffic()
 	if not dirty.is_empty(): life.rebuild()
@@ -522,6 +652,8 @@ func bake(c: int) -> void:
 			mm.set_instance_color(j, by[key][j][2])
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
+		var from := Vector3(cx*CH-H-1.5, -0.3, cy*CH-H-1.5)
+		mi.custom_aabb = Planet.bounds(from, from+Vector3(CH+3, 6, CH+3)).grow(10.0 if key == "flyer" else 1.0)
 		if key.begins_with("road") or key in NO_SHADOW: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif far: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		else: mi.add_to_group("shadow")
@@ -535,19 +667,32 @@ func locks() -> void:
 	if key == veil_key: return
 	veil_key = key
 	for c in veil.get_children(): c.queue_free()
+	var fog := shader_mat("res://shaders/flat.gdshader")
+	fog.set_shader_parameter("color", Color(0.87,0.91,0.93,0.55))
 	for r in range(1, Game.ISL.size()):
 		if not game.locked(r): continue
-		var rc: Rect2i = Game.ISL[r]
-		var pos := Vector3(rc.position.x+(rc.size.x-1)/2.0-H, 1.0, rc.position.y+(rc.size.y-1)/2.0-H)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var sum := Vector2.ZERO
+		var count := 0
+		for i in N*N:
+			if Game.shape(i % N, i / N) != r: continue
+			var p := Vector3(i%N-H-0.5, 0.6, i/N-H-0.5)
+			quad(st, p, p+Vector3(1,0,0), p+Vector3(1,0,1), p+Vector3(0,0,1))
+			sum += Vector2(i % N - H, i / N - H)
+			count += 1
 		var m := MeshInstance3D.new()
-		var p := PlaneMesh.new(); p.size = Vector2(rc.size)
-		var vm := mat(Color(0.87,0.91,0.93,0.55)); vm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; vm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		p.material = vm; m.mesh = p; m.position = pos
+		m.mesh = st.commit()
+		m.material_override = fog
+		var rc: Rect2i = Game.ISL[r]
+		m.custom_aabb = Planet.bounds(Vector3(rc.position.x-H-2, 0, rc.position.y-H-2), Vector3(rc.end.x-H+2, 1, rc.end.y-H+2))
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		veil.add_child(m)
-		var holder := Node3D.new(); holder.position = pos
+		var holder := Node3D.new()
+		holder.transform = Planet.place(Vector3(sum.x/count, 1.0, sum.y/count))
 		veil.add_child(holder)
 		label(holder, "ZABLOKOWANE\n%d zł" % Game.PRICE[game.own.size()], 2.0, Color("#ffd43b"), 40)
-		(holder.get_child(0) as Label3D).pixel_size = 0.025
+		(holder.get_child(0) as Label3D).pixel_size = 0.017
 
 # --- samochody ---
 func is_road(c: Vector2i) -> bool:
@@ -599,7 +744,7 @@ func pool(mesh: Mesh, size: int, shadow := false) -> MultiMesh:
 	mm.visible_instance_count = 0
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
-	mi.custom_aabb = AABB(Vector3(-50,-1,-50), Vector3(100,3,100))
+	mi.custom_aabb = AABB(Vector3(-60,-60,-60), Vector3(120,70,120))
 	if not shadow: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	return mm
@@ -699,8 +844,8 @@ func animate(dt: float) -> void:
 func view() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null: return
-	var p := cam.global_position
-	var d := p.y / maxf(0.15, -(-cam.global_basis.z).y)
+	var from := cam.global_position - Planet.CENTER
+	var d := (from.length() - Planet.R) / maxf(0.15, -(-cam.global_basis.z).dot(from.normalized()))
 	var now_far := d > (55.0 if far else 62.0)
 	life.people.visible = d < 48.0
 	if now_far == far: return

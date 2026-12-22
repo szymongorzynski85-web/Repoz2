@@ -208,7 +208,7 @@ func fill() -> void:
 	var game: Game = main.game
 	var t: Tycoon = main.tycoon
 	var s := game.st
-	var key := str([open, game.money, game.tax, game.loan, s.pop, s.jobs, s.happy, s.income, s.cap, s.water, s.clean, s.all, s.no_road, s.no_power, game.own.size(), game.ty.get("done", []).size(), game.ty.get("ach", []).size(), game.ty.get("rank", 0), t.value(Tycoon.GOALS[t.current()][0]) if t.current() >= 0 else 0])
+	var key := str([open, int(game.food), game.month % 12, game.money, game.tax, game.loan, s.pop, s.jobs, s.happy, s.income, s.cap, s.water, s.clean, s.all, s.no_road, s.no_power, game.own.size(), game.ty.get("done", []).size(), game.ty.get("ach", []).size(), game.ty.get("rank", 0), t.value(Tycoon.GOALS[t.current()][0]) if t.current() >= 0 else 0])
 	if key == shown: return
 	shown = key
 	for c in body.get_children():
@@ -291,6 +291,14 @@ func city_panel() -> void:
 		pair("%s: %d/%d mieszk." % [next[0], s.pop, next[1]], "%d zł" % next[2])
 	else:
 		text_("Najwyższa ranga!", 14, GOOD)
+	text_("Żywność", 16, GOLD)
+	bar(main.game.food*100.0/s.store, "#8bbf3f")
+	pair("Zapas", "%d z %d" % [main.game.food, s.store])
+	pair("Pora roku", main.game.SEASONS[main.game.season()])
+	for source in s.made:
+		if s.made[source] > 0: pair("    " + source, "+%d" % roundi(s.made[source]), GOOD)
+	pair("    Zjadają mieszkańcy", "-%d" % roundi(s.eat), BAD)
+	if int(main.game.ty.get("grace", 0)) > 0: text_("Okres ochronny: jeszcze %d mies. bez jedzenia." % int(main.game.ty.grace), 13, DIM)
 	text_("Zapotrzebowanie", 16, GOLD)
 	var colors := ["#4caf6d","#e0a81e","#3b82f6"]
 	var i := 0

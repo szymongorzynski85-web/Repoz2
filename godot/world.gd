@@ -33,6 +33,7 @@ const SOLID := preload("res://shaders/solid.gdshader")
 const AGENT := preload("res://shaders/agent.gdshader")
 const Shapes := preload("res://shapes.gd")
 const Civic := preload("res://civic.gd")
+const Farm := preload("res://farm.gd")
 const Life := preload("res://life.gd")
 const Planet := preload("res://planet.gd")
 var grass: ShaderMaterial
@@ -488,6 +489,18 @@ func model(i: int, pipes_view: bool) -> void:
 			top = Civic.fire(self, l)
 		"wind":
 			top = Civic.wind(self, l)
+		"field":
+			top = Farm.field(self, game.season(), q.on, rnd(x,y,31))
+		"orchard":
+			top = Farm.orchard(self, l, game.season())
+		"farm":
+			top = Farm.farm(self, l, q.on)
+		"fish":
+			face = Basis(Vector3.UP, river_yaw(x, y))
+			top = Farm.fishery(self, l)
+			face = Basis()
+		"forage":
+			top = Farm.forager(self, l)
 		"airport":
 			top = Civic.airport(self, l, q.on)
 		"pump":
@@ -497,7 +510,8 @@ func model(i: int, pipes_view: bool) -> void:
 	if t in ["house","shop","office","hotel"]:
 		put("pad", Vector3(0.96, 0.012, 0.96), "#aba89f", 0, 0.006, 0)
 	if l > 1 and t != "" and t != "road":
-		put("stars1" if l == 2 else "stars2", Vector3.ONE, "#ffd43b", 0, maxf(top,0.3)+0.15 if t in ["fac","sew","power","school","kinder","clinic","fire","airport","pump","wind"] else 0.14, 0)
+		put("stars1" if l == 2 else "stars2", Vector3.ONE, "#ffd43b", 0, maxf(top,0.3)+0.15 if t in ["fac","sew","power","school","kinder","clinic","fire","airport","pump","wind","farm","fish","forage","orchard"] else 0.14, 0)
+	if t in ["farm","fish","forage"] and not q.on: label(holder, "!", maxf(top,0.3)+0.45, Color("#ff5a4f"), 56)
 	if t in Game.BIZ:
 		var warn := "!" if not q.on else ("" if not pipes_view else ("BRAK WODY" if not q.water else ("BRAK KANAL." if not q.sew else "")))
 		if warn != "": label(holder, warn, max(top,0.3)+0.45, Color("#ff5a4f"), 56 if warn == "!" else 28)
@@ -602,7 +616,8 @@ func state_key(i: int, pipes_view: bool) -> String:
 	var x := i % N
 	var y := i / N
 	var extra := ""
-	if q.t == "pump": extra += str(river_yaw(x, y))
+	if q.t == "pump" or q.t == "fish": extra += str(river_yaw(x, y))
+	if q.t == "field" or q.t == "orchard": extra += "s%d" % game.season()
 	if q.t == "road" or q.t == "water":
 		for d in Game.DIRS:
 			var nx: int = x+d.x

@@ -11,9 +11,11 @@ const GOALS := [
 	["road","Połóż 5 pól drogi","Dom i drogi > Droga, potem przeciągaj palcem.",50,5],
 	["house","Postaw 3 działające domy","Dom musi stać przy drodze i mieć prąd.",150,3],
 	["shop","Otwórz sklep","Sklep daje pracę i poprawia nastroje.",150,1],
+	["farm","Załóż farmę i obsiej 6 pól","Zakładka Rolnictwo. Farma przy drodze, pola obok niej.",200,6],
 	["fac","Uruchom fabrykę","Fabryka zużywa 3 prądu i daje dużo pracy.",200,1],
 	["pop50","Zamieszkaj 50 osób","Buduj więcej domów przy drodze.",200,50],
 	["park","Załóż park","Parki podnoszą zadowolenie.",150,1],
+	["food","Zgromadź 300 porcji żywności","Więcej pól, sadów i przystani. Zimą zbiory maleją.",250,300],
 	["water","Doprowadź wodę do 3 budynków","Ujęcie wody przy rzece, potem rury do domów.",300,3],
 	["sew","Podłącz kanalizację do 3 budynków","Oczyszczalnia i rury obok budynków.",300,3],
 	["up","Ulepsz dowolny budynek","Przycisk Ulepsz budynek, potem stuknij.",200,1],
@@ -42,7 +44,8 @@ const ACH := [
 	["islands","Władca archipelagu","wszystkie wyspy"],
 	["hero","Ognisko opanowane","straż ugasiła pożar"],
 	["debt","Czyste konto","spłacony kredyt"],
-	["thousand","Tysiącznik","1000 mieszkańców"]]
+	["thousand","Tysiącznik","1000 mieszkańców"],
+	["harvest","Spichlerz","100 uprawianych pól"]]
 
 const EVENT_GAP := 10      # minimum miesięcy między zdarzeniami
 
@@ -80,6 +83,8 @@ func value(id: String) -> int:
 			return 0
 		"happy": return s.happy if s.pop >= 150 else 0
 		"isle": return game.own.size()
+		"farm": return s.fields
+		"food": return int(game.food)
 	return 0
 
 func earned(id: String) -> bool:
@@ -95,6 +100,7 @@ func earned(id: String) -> bool:
 		"hero": return num("fires") > 0
 		"debt": return game.ty.get("repaid", false)
 		"thousand": return s.pop >= 1000
+		"harvest": return s.fields >= 100
 	return false
 
 # Zwraca listę komunikatów do pokazania graczowi.
@@ -199,6 +205,9 @@ func tips() -> Array:
 	var s := game.st
 	var n: Dictionary = s.n
 	var out := []
+	if s.hungry: out.append("Głód! Dobuduj farmy z polami, sady albo przystanie rybackie.")
+	elif s.eat > s.prod: out.append("Zjadacie więcej niż produkujecie: zapasy topnieją.")
+	if s.idle > 0: out.append("Pól bez farmy w pobliżu: %d." % s.idle)
 	if s.cap == 0: out.append("Brakuje prądu: zbuduj elektrownię albo wiatrak.")
 	elif s.no_power > 0: out.append("Bez prądu stoi budynków: %d. Dobuduj lub ulepsz elektrownię." % s.no_power)
 	if s.no_road > 0: out.append("Bez drogi obok stoi budynków: %d." % s.no_road)

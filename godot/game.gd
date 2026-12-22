@@ -5,7 +5,7 @@ const N := 96
 const ISL := [Rect2i(23,23,50,50), Rect2i(33,2,30,18), Rect2i(33,76,30,18), Rect2i(2,33,18,30), Rect2i(76,33,18,30)]
 const NAMES := ["główna","północna","południowa","zachodnia","wschodnia"]
 const PRICE := [3000,5000,8000,12000]
-const T := {"road":["Droga",10],"house":["Dom",50],"shop":["Sklep",80],"fac":["Fabryka",120],"power":["Prąd",300],"park":["Park",40],"pipe":["Rury",5],"pump":["Ujęcie wody",200],"sew":["Oczyszczalnia",350],"wind":["Wiatrak",100],"school":["Szkoła",200],"clinic":["Przychodnia",250],"fire":["Straż",180],"kinder":["Przedszkole",150],"office":["Biurowiec",300],"hotel":["Hotel",250],"airport":["Lotnisko",800],"bwood":["Drewniany",60],"bstone":["Kamienny",120],"bsteel":["Stalowy",180],"bsusp":["Wiszący",250],"up":["Ulepsz",0],"doze":["Burz",5],"pan":["Info",0]}
+const T := {"road":["Droga",10],"house":["Dom",50],"shop":["Sklep",80],"fac":["Fabryka",120],"power":["Prąd",300],"park":["Park",40],"pipe":["Rury",5],"pump":["Ujęcie wody",200],"sew":["Oczyszczalnia",350],"wind":["Wiatrak",100],"school":["Szkoła",200],"clinic":["Przychodnia",250],"fire":["Straż",180],"kinder":["Przedszkole",150],"office":["Biurowiec",300],"hotel":["Hotel",250],"airport":["Lotnisko",800],"bwood":["Drewniany",60],"bstone":["Kamienny",120],"bsteel":["Stalowy",180],"bsusp":["Wiszący",250],"field":["Pole",15],"orchard":["Sad",60],"farm":["Farma",150],"fish":["Rybak",120],"forage":["Zbieracz",70],"up":["Ulepsz",0],"doze":["Burz",5],"pan":["Info",0]}
 const BIZ := ["house","shop","fac","office","hotel","airport"]
 const NEED := {"fac":3,"office":3,"hotel":2,"airport":6}
 const JOBS := {"shop":8,"fac":20,"office":30,"hotel":12,"airport":40}
@@ -20,6 +20,15 @@ const LOAN_MONTHS := 40
 const HOTEL_POP := 40       # mieszkańców na poziom hotelu
 const AIRPORT_POP := 300    # mieszkańców, by lotnisko zarabiało w pełni
 const HOTEL_COST := 8       # utrzymanie poziomu hotelu
+# --- żywność ---
+const SEASONS := ["wiosna","lato","jesień","zima"]
+const EAT := 0.2            # porcji na mieszkańca miesięcznie
+const FIELD_FOOD := 5.0
+const FIELDS_PER_FARM := 12 # na poziom farmy
+const FARM_RANGE := 4
+const YIELD := {"field":[0.8,1.2,1.8,0.2], "orchard":[0.5,1.0,2.5,0.0], "fish":[1.0,1.0,1.0,0.6], "forage":[1.0,1.2,1.4,0.4]}
+const SELL := 0.5           # zł za porcję nadwyżki
+const GRACE := 60           # miesięcy bez jedzenia dla miast sprzed rolnictwa
 
 var g: Array = []
 var money := 2000
@@ -29,6 +38,7 @@ var st := {}
 var tax := 10              # stawka podatku w %
 var loan := 0              # pozostały dług
 var loan_pay := 0          # rata kapitałowa na miesiąc
+var food := 150.0
 var ty := {}               # cele, ranga, osiągnięcia, zdarzenia (tycoon.gd)
 
 static var shape_cache := PackedInt32Array()
@@ -91,6 +101,7 @@ func fresh() -> void:
 	loan = 0
 	loan_pay = 0
 	ty = {}
+	food = 150.0
 	for y in N:
 		for x in N:
 			var r := shape(x,y)
@@ -105,7 +116,7 @@ func save(path := SAVE) -> void:
 	var cells := []
 	for c in g: cells.append([c.t, c.l, c.p, c.br])
 	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f: f.store_string(JSON.stringify({"g":cells,"money":money,"month":month,"own":own,"tax":tax,"loan":loan,"loan_pay":loan_pay,"ty":ty}))
+	if f: f.store_string(JSON.stringify({"g":cells,"money":money,"month":month,"own":own,"tax":tax,"loan":loan,"loan_pay":loan_pay,"ty":ty,"food":food}))
 
 func load_game(path := SAVE) -> void:
 	if FileAccess.file_exists(path):
@@ -128,6 +139,11 @@ func load_game(path := SAVE) -> void:
 			loan_pay = int(d.get("loan_pay", 0))
 			var saved = d.get("ty", {})
 			ty = saved if saved is Dictionary else {}
+			# miasto sprzed rolnictwa dostaje czas na zbudowanie farm
+			if d.has("food"): food = float(d.food)
+			else:
+				food = 150.0
+				ty["grace"] = GRACE
 			calc()
 			return
 	fresh()
@@ -153,6 +169,63 @@ func near(i: int) -> Array:
 
 func node_cell(c: Dictionary) -> bool:
 	return c.p or c.t == "pump" or c.t == "sew"
+
+func season() -> int:
+	return (month / 3) % 4
+
+# trzyma w kwadracie o boku 2r+1 wokół pola
+func around(i: int, r: int) -> Array:
+	var out := []
+	for y in range(maxi(0, i/N-r), mini(N, i/N+r+1)):
+		for x in range(maxi(0, i%N-r), mini(N, i%N+r+1)): out.append(y*N+x)
+	return out
+
+func by_water(i: int) -> bool:
+	for j in near(i):
+		if j != i and (g[j].t == "water" or g[j].br != ""): return true
+	return false
+
+# farmy obsługują pobliskie pola; zwraca produkcję wg źródła i liczbę miejsc pracy
+func farming() -> Dictionary:
+	var s := season()
+	var made := {"Pola":0.0, "Farmy (hodowla)":0.0, "Sady":0.0, "Rybołówstwo":0.0, "Zbieractwo":0.0}
+	var work := 0
+	var fields := 0
+	var idle := 0
+	for i in g.size():
+		var c: Dictionary = g[i]
+		match c.t:
+			"farm":
+				if not by_road(i % N, i / N): continue
+				c.on = true
+				work += 6*c.l
+				made["Farmy (hodowla)"] += 6.0*c.l
+				var left: int = FIELDS_PER_FARM*c.l
+				for j in around(i, FARM_RANGE):
+					if left > 0 and g[j].t == "field" and not g[j].on:
+						g[j].on = true
+						left -= 1
+						fields += 1
+						made["Pola"] += FIELD_FOOD*YIELD.field[s]
+			"orchard":
+				c.on = true
+				made["Sady"] += 5.0*c.l*YIELD.orchard[s]
+			"fish":
+				if not by_road(i % N, i / N) or not by_water(i): continue
+				c.on = true
+				work += 5*c.l
+				made["Rybołówstwo"] += 14.0*c.l*YIELD.fish[s]
+			"forage":
+				var trees := 0
+				for j in around(i, 2):
+					if g[j].t == "tree": trees += 1
+				if trees == 0: continue
+				c.on = true
+				work += 2*c.l
+				made["Zbieractwo"] += minf(2.0*trees, 10.0*c.l)*YIELD.forage[s]
+	for c in g:
+		if c.t == "field" and not c.on: idle += 1
+	return {"made":made, "work":work, "fields":fields, "idle":idle}
 
 func calc() -> void:
 	var n := {}
@@ -218,6 +291,15 @@ func calc() -> void:
 			else: dry += 1
 			if s != null: s.s -= need; c.sew = true
 			else: dirty += 1
+	var farms := farming()
+	jobs += farms.work
+	var prod := 0.0
+	for k in farms.made: prod += farms.made[k]
+	var eat: float = 0.0 if int(ty.get("grace", 0)) > 0 else pop*EAT
+	var store: float = 200.0 + 200.0*lv.farm
+	var hungry: bool = eat > 0.0 and food + prod < eat
+	# nadwyżkę ponad spichlerz kupuje rynek (im większe miasto, tym więcej)
+	var sold := clampf(food + prod - eat - store, 0.0, 50.0 + pop*EAT)
 	var happy: float = 70.0 + lv.park*4 - n.fac*3 - n.airport*4 - max(0, pop-jobs)/3.0 - (15 if n.house > 4 and n.shop == 0 else 0)
 	if all > 0: happy -= 15.0*dry/all + 15.0*dirty/all
 	for k in ["school","clinic","fire","kinder"]:
@@ -225,19 +307,23 @@ func calc() -> void:
 		elif pop > 60: happy -= 4
 	# podatek: powyżej 10% ludzie narzekają, poniżej są zadowoleni
 	happy -= (tax-10)*2.5 if tax > 10 else (tax-10)*1.5
+	if hungry: happy -= 20
+	elif eat > 0.0 and food >= eat*6.0: happy += 3
 	var fx: Dictionary = ty.get("fx", {})
 	if fx.get("k", "") == "fest": happy += 8
 	var k_tax := tax/10.0
 	var plus := [["Podatki mieszkańców", pop*1.2*k_tax], ["Podatki od firm", min(jobs,pop)*1.5*k_tax], ["Hotele", hotel_guests(hot, pop)*(50 if air > 0 else 25)], ["Lotnisko", air*60*airport_share(pop)]]
 	if fx.get("k", "") == "tour": plus.append(["Turyści", float(fx.get("v", 0))])
+	if sold >= 1.0: plus.append(["Sprzedaż żywności", sold*SELL])
 	var due := mini(loan_pay, loan)
 	var interest := ceili(loan*INTEREST)
-	var minus := [["Drogi", float(n.road)], ["Elektrownie i wiatraki", float(n.power*15 + n.wind*4)], ["Woda, ścieki i rury", n.pump*10 + n.sew*20 + pipes*0.2], ["Parki", float(n.park*3)], ["Hotele - utrzymanie", float(lv.hotel*HOTEL_COST)], ["Szkoły i usługi", float(n.school*20 + n.clinic*25 + n.fire*15 + n.kinder*15)], ["Rata kredytu", float(due)], ["Odsetki od kredytu", float(interest)]]
+	var minus := [["Drogi", float(n.road)], ["Elektrownie i wiatraki", float(n.power*15 + n.wind*4)], ["Woda, ścieki i rury", n.pump*10 + n.sew*20 + pipes*0.2], ["Parki", float(n.park*3)], ["Rolnictwo", n.farm*8 + n.field*0.5 + n.orchard*2 + n.fish*6 + n.forage*3], ["Hotele - utrzymanie", float(lv.hotel*HOTEL_COST)], ["Szkoły i usługi", float(n.school*20 + n.clinic*25 + n.fire*15 + n.kinder*15)], ["Rata kredytu", float(due)], ["Odsetki od kredytu", float(interest)]]
 	var sum := 0.0
 	for a in plus: sum += a[1]
 	for a in minus: sum -= a[1]
 	st = {"pop":pop,"jobs":jobs,"used":used,"cap":cap,"happy":roundi(clamp(happy,0,100)),"income":roundi(sum),"water":all-dry,"clean":all-dirty,"all":all,"net":net,"airport":air > 0,
-		"n":n,"lv":lv,"on":onn,"no_road":no_road,"no_power":no_power,"shop_jobs":shop_jobs,"bridges":bridges.size(),"plus":plus,"minus":minus,"due":due}
+		"n":n,"lv":lv,"on":onn,"no_road":no_road,"no_power":no_power,"shop_jobs":shop_jobs,"bridges":bridges.size(),"plus":plus,"minus":minus,"due":due,
+		"made":farms.made,"prod":prod,"eat":eat,"store":store,"hungry":hungry,"fields":farms.fields,"idle":farms.idle}
 
 # tylu "poziomów hoteli" ma gości: jeden poziom na HOTEL_POP mieszkańców
 func hotel_guests(levels: int, pop: int) -> float:
@@ -279,15 +365,20 @@ func tick() -> void:
 			loan = 0
 			loan_pay = 0
 			ty["repaid"] = true
+	# spichlerz: zbiory minus to, co zjedli mieszkańcy
+	food = clampf(food + st.prod - st.eat, 0.0, st.store)
+	var grace := int(ty.get("grace", 0))
+	if grace > 0: ty["grace"] = grace - 1
 	for c in g:
+		if st.hungry and c.t == "house" and c.l > 1 and randf() < 0.08: c.l -= 1
 		if c.t == "house" and c.on:
 			var top := 3 if c.water and c.sew else 1
-			if st.happy > 60 and c.l < top and randf() < 0.08: c.l += 1
+			if st.happy > 60 and not st.hungry and c.l < top and randf() < 0.08: c.l += 1
 			elif st.happy < 35 and c.l > 1 and randf() < 0.1: c.l -= 1
 	calc()
 
 func up_price(c: Dictionary) -> int:
-	if not T.has(c.t) or c.t == "road" or c.l >= 3: return 0
+	if not T.has(c.t) or c.t in ["road","field"] or c.l >= 3: return 0
 	return roundi(T[c.t][1]*c.l*0.8)
 
 # Zwraca komunikat ("" = bez komunikatu). Zmienione pole -> calc().
@@ -302,7 +393,7 @@ func build(tool: String, x: int, y: int) -> String:
 		return ""
 	if c.t == "water": return "Na wodzie nie można budować."
 	if tool == "up":
-		if c.t in ["","road","tree"]: return "Tu nie ma czego ulepszyć."
+		if c.t in ["","road","tree","field"]: return "Tu nie ma czego ulepszyć."
 		if c.l >= 3: return "To już najwyższy poziom."
 		var price := up_price(c)
 		if money < price: return "Ulepszenie kosztuje %d zł. Brakuje pieniędzy." % price
@@ -317,6 +408,10 @@ func build(tool: String, x: int, y: int) -> String:
 			var j: Vector2i = Vector2i(x,y)+d
 			if inside(j.x,j.y) and (g[j.y*N+j.x].t == "water" or g[j.y*N+j.x].br != ""): river = true
 		if not river: return "Ujęcie wody musi stać przy rzece."
+		if c.t == tool: return ""
+		if c.t not in ["","tree"]: return "To pole jest zajęte. Najpierw je zburz."
+	elif tool == "fish":
+		if not by_water(y*N+x): return "Przystań rybacka musi stać przy wodzie."
 		if c.t == tool: return ""
 		if c.t not in ["","tree"]: return "To pole jest zajęte. Najpierw je zburz."
 	elif tool == "doze":

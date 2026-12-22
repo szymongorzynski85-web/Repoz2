@@ -1,8 +1,8 @@
 # Aktualizacje: sprawdza wersja.json na GitHubie i otwiera pobieranie nowej instalki
 extends Node
 
-const CODE := 9            # musi być równe version/code w export_presets.cfg
-const NAME := "1.8"
+const CODE := 10            # musi być równe version/code w export_presets.cfg
+const NAME := "1.9"
 const INFO := "https://raw.githubusercontent.com/szymongorzynski85-web/Repoz2/main/wersja.json"
 const PAGE := "https://github.com/szymongorzynski85-web/Repoz2/"
 

@@ -12,7 +12,7 @@ const Planet := preload("res://planet.gd")
 const MONTH := 4.0         # sekund na miesiąc przy 1x
 const N := 96
 const H := (N-1)/2.0
-const CAT := {"Dom i drogi":["road","house","shop","park"],"Prąd i fabryki":["power","fac"],"Usługi":["fire","kinder","school","clinic"],"Woda i wiatr":["pipe","pump","sew","wind"],"Biznes":["office","hotel","airport"],"Mosty":["bwood","bstone","bsteel","bsusp"]}
+const CAT := {"Dom i drogi":["road","house","shop","park"],"Prąd i fabryki":["power","fac"],"Usługi":["fire","kinder","school","clinic"],"Woda i wiatr":["pipe","pump","sew","wind"],"Biznes":["office","hotel","airport"],"Rolnictwo":["field","orchard","farm","fish","forage"],"Mosty":["bwood","bstone","bsteel","bsusp"]}
 const CARE := ["school","kinder","clinic","fire"]
 const VIEWS := [["Ukośny",0.75,34.0],["Z góry",1.54,120.0],["Z ulicy",0.2,9.0],["Glob",1.5,330.0]]
 
@@ -138,10 +138,16 @@ func _ready() -> void:
 	refresh()
 	menu.setup(self, ui_root)
 	menu.open()
+	farm_news()
 	get_tree().quit_on_go_back = false
 
 func month_passed() -> void:
+	var before := game.season()
+	var was_hungry: bool = game.st.hungry
 	game.tick()
+	if game.st.hungry and not was_hungry: hud.news("Głód w mieście! Buduj farmy, pola i przystanie rybackie.")
+	elif game.season() != before and game.st.n.field + game.st.n.orchard > 0:
+		hud.news(["Wiosna: pola obsiane.", "Lato: zboże rośnie.", "Jesień: czas zbiorów!", "Zima: pola odpoczywają, korzystaj z zapasów."][game.season()])
 	progress(true)
 	refresh()
 	# przy 3x nie zapisujemy co miesiąc, żeby telefon nie przycinał
@@ -241,11 +247,12 @@ func build_ui() -> void:
 	build_box = VBoxContainer.new()
 	bv.add_child(build_box)
 	var grid := GridContainer.new()
-	grid.columns = 3
+	grid.columns = 4
 	build_box.add_child(grid)
 	for name_ in CAT:
 		var b := button(name_, show_cat.bind(name_), 34)
 		b.toggle_mode = true
+		b.add_theme_font_size_override("font_size", 12)
 		grid.add_child(b)
 		tabs[name_] = b
 	row = HBoxContainer.new()
@@ -306,13 +313,19 @@ func world_changed() -> void:
 	hud.reset()
 	progress()
 	refresh()
+	farm_news()
+
+# miasto sprzed rolnictwa: powiedz, ile ma czasu
+func farm_news() -> void:
+	var grace := int(game.ty.get("grace", 0))
+	if grace > 0: hud.news("Nowość: rolnictwo! Masz %d miesięcy na farmy i pola, zanim ludzie zaczną potrzebować jedzenia." % grace)
 
 func pick_tool(k: String) -> void:
 	tool = k
 	sel = Vector2i(-1,-1)
 	for n in buttons: buttons[n].button_pressed = n == k
 	build_label()
-	say({"pan":"Stuknij budynek, by zobaczyć statystyki. Przeciągaj, by przesuwać mapę.","up":"Stuknij budynek, by go ulepszyć (maks. poziom 3).","pipe":"Przeciągaj, by kłaść rury. Mogą iść pod drogą.","pump":"Postaw przy rzece i połącz rurami z domami.","sew":"Połącz rurami z domami, by odbierać ścieki.","road":"Przeciągaj palcem, by rysować drogę. Dwoma palcami przesuwasz i obracasz."}.get(k,""))
+	say({"pan":"Stuknij budynek, by zobaczyć statystyki. Przeciągaj, by przesuwać mapę.","up":"Stuknij budynek, by go ulepszyć (maks. poziom 3).","pipe":"Przeciągaj, by kłaść rury. Mogą iść pod drogą.","pump":"Postaw przy rzece i połącz rurami z domami.","field":"Przeciągaj, by orać pola. Muszą być do 4 pól od farmy.","farm":"Farma musi stać przy drodze. Obsługuje pola w pobliżu i ma krowy.","orchard":"Sad nie potrzebuje farmy. Najwięcej owoców daje jesienią.","fish":"Przystań: przy wodzie i z drogą obok. Łowi cały rok.","forage":"Chata zbieracza: im więcej drzew w pobliżu, tym więcej jedzenia.","sew":"Połącz rurami z domami, by odbierać ścieki.","road":"Przeciągaj palcem, by rysować drogę. Dwoma palcami przesuwasz i obracasz."}.get(k,""))
 	refresh()
 
 func say(text: String) -> void:
@@ -321,9 +334,9 @@ func say(text: String) -> void:
 
 func refresh() -> void:
 	var s := game.st
-	stat.text = "%d zł  %s%d/mies.\nLudzie %d  Zadow. %d%%  %s" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, s.happy, "▲" if stats_open else "▼"]
+	stat.text = "%d zł  %s%d/mies.\nLudzie %d  Jedz. %d%s  Zad. %d%%  %s" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, game.food, " (głód!)" if s.hungry else "", s.happy, "▲" if stats_open else "▼"]
 	if stats_open:
-		stat.text += "\nPraca %d  Prąd %d/%d\nWoda %d/%d  Kanalizacja %d/%d\nMiesiąc %d" % [s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, game.month]
+		stat.text += "\nPraca %d  Prąd %d/%d\nWoda %d/%d  Kanalizacja %d/%d\nŻywność %d/%d  (+%d −%d)\nMiesiąc %d, %s" % [s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, game.food, s.store, roundi(s.prod), roundi(s.eat), game.month, Game.SEASONS[game.season()]]
 	build_label()
 	world.sync(tool)
 	hud.refresh()
@@ -449,7 +462,7 @@ func paint_to(c: Vector2i) -> void:
 	last_paint = c
 
 func is_paint() -> bool:
-	return tool in ["road","doze","pipe"] or tool.begins_with("b")
+	return tool in ["road","doze","pipe","field"] or tool.begins_with("b")
 
 func two() -> Array:
 	var a: Array = touches.values()
@@ -519,7 +532,7 @@ func show_info() -> void:
 			progress(); refresh(); game.save()))
 	else:
 		line("Most" if q.br != "" else (Game.T[t][0] if Game.T.has(t) else "Rura"), "")
-		var upg := Game.T.has(t) and t != "road"
+		var upg := Game.T.has(t) and t not in ["road","field"]
 		if upg: line("Poziom", "%d z 3" % l)
 		if t in Game.BIZ:
 			line("Działa", "tak" if q.on else "nie")
@@ -539,6 +552,20 @@ func show_info() -> void:
 				line("Goście", "%d zł/mies." % (roundi(l*(50 if game.st.airport else 25)*full) if q.on else 0))
 				line("Utrzymanie", "%d zł/mies." % (l*Game.HOTEL_COST))
 			if t == "airport": line("Loty", "%d zł/mies." % (roundi(l*60*game.airport_share(game.st.pop)) if q.on else 0))
+		if t == "field":
+			line("Uprawiane", "tak" if q.on else "nie (brak farmy)")
+			line("Plon teraz", "%d porcji/mies." % (roundi(Game.FIELD_FOOD*Game.YIELD.field[game.season()]) if q.on else 0))
+		if t == "farm":
+			line("Działa", "tak" if q.on else "nie (brak drogi)")
+			line("Obsługuje", "do %d pól w zasięgu %d" % [Game.FIELDS_PER_FARM*l, Game.FARM_RANGE])
+			line("Spichlerz", "+%d porcji" % (200*l))
+		if t == "orchard": line("Plon teraz", "%d porcji/mies." % roundi(5*l*Game.YIELD.orchard[game.season()]))
+		if t == "fish":
+			line("Działa", "tak" if q.on else "nie (droga i woda)")
+			line("Połów teraz", "%d porcji/mies." % (roundi(14*l*Game.YIELD.fish[game.season()]) if q.on else 0))
+		if t == "forage":
+			line("Działa", "tak" if q.on else "nie (brak drzew)")
+			line("Zbiera", "do %d porcji/mies." % (10*l))
 		if t == "power" or t == "wind": line("Moc", str((30 if t == "power" else 10)*l))
 		if t == "pump" or t == "sew": line("Wydajność", str(30*l))
 		if t == "park": line("Zadowolenie", "+%d%%" % (4*l))

@@ -14,7 +14,6 @@ var keys := {}            # indeks pola -> stan (do wykrywania zmian)
 var chunks := {}          # numer sektora -> Node3D
 var extras := {}          # indeks pola -> Node3D (napisy, wiatraki)
 var heights := {}         # indeks pola -> wysokość budynku (do dotyku)
-var rotors := []
 var veil := Node3D.new()
 var veil_key := ""
 var cars := []
@@ -31,6 +30,14 @@ func mat(color := Color.WHITE, tex: Texture2D = null, instanced := false) -> Sta
 const PowerPlant := preload("res://powerplant.gd")
 const Industry := preload("res://industry.gd")
 const SOLID := preload("res://shaders/solid.gdshader")
+const AGENT := preload("res://shaders/agent.gdshader")
+const Shapes := preload("res://shapes.gd")
+const Civic := preload("res://civic.gd")
+const Life := preload("res://life.gd")
+const CARS := ["sedan","hatch","van","truck","bus","taxi","police","ambulance","firetruck"]
+const NO_SHADOW := ["blob","water","pad","glow","steam","spray","stars1","stars2","sign_sklep","sign_hotel","basin","basin_box","pipe","siren","blink","spark","screen","kid"]
+var life: Node3D
+var far := false
 
 func solid(color := Color.WHITE, tex: Texture2D = null) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
@@ -66,6 +73,53 @@ func first_mesh(n: Node) -> Mesh:
 		if m: return m
 	return null
 
+# flaga widoczna z obu stron
+func flag_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = SOLID.code.replace("shader_type spatial;", "shader_type spatial;\nrender_mode cull_disabled;")
+	return sh
+
+# materiał dla brył z kodu (z numerami materiałów w alfie koloru)
+func kind(anim := 0, speed := 2.0) -> ShaderMaterial:
+	var m := solid()
+	m.set_shader_parameter("ids", true)
+	m.set_shader_parameter("anim", anim)
+	m.set_shader_parameter("anim_speed", speed)
+	m.set_shader_parameter("brick_tex", load("res://models/T_RedBrick_BaseColor.png"))
+	m.set_shader_parameter("metal_tex", load("res://models/T_MetalConcrete_BaseColor.png"))
+	m.set_shader_parameter("concrete_tex", load("res://models/T_Concrete_BaseColor.png"))
+	return m
+
+func agent(mode := 0) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = AGENT
+	m.set_shader_parameter("mode", mode)
+	return m
+
+func shader_mat(path: String) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load(path)
+	return m
+
+func box_mesh(m: Material, size := Vector3.ONE) -> BoxMesh:
+	var b := BoxMesh.new()
+	b.size = size
+	b.material = m
+	return b
+
+func rotor_mesh(m: Material) -> ArrayMesh:
+	var sh := Shapes.new()
+	for k in 3:
+		var b := Basis(Vector3.BACK, k*TAU/3)
+		var q := [Vector3(-0.035,0.04,0), Vector3(0.05,0.14,0), Vector3(0.008,0.68,0), Vector3(-0.012,0.68,0)]
+		var front: Array = q.map(func(p): return b*(p + Vector3(0,0,0.008)))
+		var back: Array = q.map(func(p): return b*(p - Vector3(0,0,0.008)))
+		back.reverse()
+		sh.uv_poly(front)
+		sh.uv_poly(back)
+	sh.uv_box(Vector3(0,0,0.01), Vector3(0.09,0.09,0.06))
+	return sh.done(m)
+
 func _init_meshes() -> void:
 	var white := solid()
 	meshes.blob = blob_mesh()
@@ -73,26 +127,56 @@ func _init_meshes() -> void:
 	var water := ShaderMaterial.new(); water.shader = load("res://shaders/water.gdshader")
 	wb.material = water
 	meshes.water = wb
-	var box := BoxMesh.new(); box.size = Vector3.ONE; box.material = white
-	meshes.box = box
-	meshes.pad = box
+	var proc := kind()
+	meshes.box = box_mesh(proc)
+	meshes.pad = meshes.box
 	meshes.tower = PowerPlant.tower_mesh(solid(Color("#e4e2dc"), load("res://models/T_Concrete_BaseColor.png")))
 	var saw := PrismMesh.new(); saw.size = Vector3.ONE; saw.left_to_right = 1.0
 	saw.material = solid(Color.WHITE, load("res://models/T_MetalConcrete_BaseColor.png"))
 	meshes.saw = saw
-	for k in [["brick","T_RedBrick"],["metal","T_MetalConcrete"]]:
-		var b := BoxMesh.new(); b.size = Vector3.ONE
-		b.material = solid(Color.WHITE, load("res://models/%s_BaseColor.png" % k[1]))
-		meshes[k[0]] = b
-	for k in [["cyl",1.0],["taper",0.6],["flare",1.4]]:
-		var c := CylinderMesh.new(); c.bottom_radius = 0.5; c.top_radius = 0.5*k[1]; c.height = 1.0; c.radial_segments = 12; c.rings = 1; c.material = white
-		meshes[k[0]] = c
-	var cone := CylinderMesh.new(); cone.top_radius = 0.0; cone.bottom_radius = 0.5; cone.height = 1.0; cone.radial_segments = 8; cone.rings = 1; cone.material = white
-	meshes.cone = cone
+	# walec, zwężany walec i stożek to jedna siatka (zwężenie w alfie koloru)
+	var c := CylinderMesh.new(); c.bottom_radius = 0.5; c.top_radius = 0.5; c.height = 1.0; c.radial_segments = 10; c.rings = 1; c.material = kind(6)
+	meshes.cyl = c
 	var roof := CylinderMesh.new(); roof.top_radius = 0.0; roof.bottom_radius = sqrt(0.5); roof.height = 1.0; roof.radial_segments = 4; roof.rings = 1; roof.material = white
 	meshes.roof = roof
-	var s := SphereMesh.new(); s.radius = 0.5; s.height = 1.0; s.radial_segments = 8; s.rings = 5; s.material = white
+	var s := SphereMesh.new(); s.radius = 0.5; s.height = 1.0; s.radial_segments = 8; s.rings = 4; s.material = white
 	meshes.ball = s
+	meshes.gable = Shapes.gable(white)
+	meshes.vault = Shapes.vault(white)
+	# animowane
+	meshes.fan = box_mesh(kind(1, 7.0))
+	meshes.slow = box_mesh(kind(1, 0.9))
+	meshes.crate = box_mesh(kind(7))
+	meshes.seesaw = box_mesh(kind(4, 2.0))
+	meshes.swing = Shapes.swing(kind(3, 2.3))
+	meshes.rotor = rotor_mesh(kind(2, 1.7))
+	meshes.flag = Shapes.flag(kind(5))
+	(meshes.flag.material as ShaderMaterial).shader = flag_shader()
+	meshes.spray = Shapes.spray(kind(8, 0.8))
+	meshes.spark = meshes.box
+	var st := QuadMesh.new(); st.material = shader_mat("res://shaders/steam.gdshader")
+	st.custom_aabb = AABB(Vector3(-1,-0.5,-1), Vector3(2.5,2.0,2))
+	meshes.steam = st
+	var basin := shader_mat("res://shaders/basin.gdshader")
+	var disc := CylinderMesh.new(); disc.top_radius = 0.5; disc.bottom_radius = 0.5; disc.height = 1.0; disc.radial_segments = 16; disc.rings = 1; disc.material = basin
+	meshes.basin = disc
+	meshes.basin_box = box_mesh(basin)
+	var gp := PlaneMesh.new(); gp.size = Vector2.ONE; gp.material = shader_mat("res://shaders/glow.gdshader")
+	meshes.glow = gp
+	var sm := shader_mat("res://shaders/sign.gdshader"); sm.render_priority = 2
+	meshes.stars1 = Shapes.stars(1, sm)
+	meshes.stars2 = Shapes.stars(2, sm)
+	meshes.sign_sklep = Shapes.sign_text("SKLEP", 0.019, sm)
+	meshes.sign_hotel = Shapes.sign_text("HOTEL", 0.019, sm)
+	var am := agent()
+	for k in CARS: meshes["car_"+k] = Shapes.car(k, am)
+	meshes.person = Shapes.person(am)
+	meshes.kid = Shapes.person(agent(2))
+	meshes.plane = Shapes.plane(am)
+	meshes.flyer = Shapes.plane(agent(6))
+	meshes.flyer.custom_aabb = AABB(Vector3(-0.4,-0.1,-0.4), Vector3(0.8,4,10))
+	var pm := mat(Color.WHITE, null, true); pm.no_depth_test = true; pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED; pm.render_priority = 1
+	meshes.pipe = box_mesh(pm)
 	for i in 3:
 		var p := PlaneMesh.new(); p.size = Vector2.ONE; p.material = solid(Color.WHITE, load("res://tex/road%d.jpg" % i))
 		meshes["road%d" % i] = p
@@ -132,6 +216,9 @@ func setup(g: Game) -> void:
 	sea.mesh = p; sea.position.y = -0.12
 	add_child(sea)
 	add_child(veil)
+	life = Life.new()
+	add_child(life)
+	life.setup(self)
 
 func rnd(x: int, y: int, k := 0) -> float:
 	var v := sin(x*127.1 + y*311.7 + k*74.7)*43758.5
@@ -141,31 +228,43 @@ func rnd(x: int, y: int, k := 0) -> float:
 var cur: Array
 var org: Vector3
 
+# klucze będące odmianami "box" i "cyl": numer materiału / zwężenie w alfie koloru
+const BOX_ID := {"brick":1, "metal":2, "window":4, "lamp":5, "blink":6, "screen":7, "spark":8, "siren":9}
+const TAPER := {"taper":0.6, "cone":0.0}
+var face := Basis()   # obrót całego modelu wokół środka pola
+
 func put(key: String, size: Vector3, color: String, x := 0.0, y := 0.0, z := 0.0, rot := Vector3.ZERO) -> void:
 	var b := Basis.from_euler(rot) * Basis.from_scale(size)
-	cur.append([key, Transform3D(b, org + Vector3(x,y,z)), Color(color)])
+	var col := Color(color)
+	if BOX_ID.has(key):
+		col.a = BOX_ID[key]/16.0
+		key = "box"
+	elif TAPER.has(key):
+		col.a = TAPER[key]
+		key = "cyl"
+	elif key == "flare":
+		# walec zwężany odwrócony do góry nogami
+		col.a = 0.72
+		key = "cyl"
+		b = Basis.from_euler(rot) * Basis(Vector3.RIGHT, PI) * Basis.from_scale(size)
+	cur.append([key, Transform3D(face*b, org + face*Vector3(x,y,z)), col])
 
 func bx(w: float, h: float, d: float, color: String, x := 0.0, y := 0.0, z := 0.0) -> void:
 	put("box", Vector3(w,h,d), color, x, y+h/2, z)
+
+# pas okien (szprosy i nocne światła rysuje shader), y = dół
+func win(w: float, h: float, d: float, x: float, y: float, z: float, color := "#3a5876") -> void:
+	put("window", Vector3(w,h,d), color, x, y+h/2, z)
+
+# bryła świecąca po zmroku, y = dół
+func lamp(w: float, h: float, d: float, color: String, x: float, y: float, z: float) -> void:
+	put("lamp", Vector3(w,h,d), color, x, y+h/2, z)
 
 func cyl(r: float, h: float, color: String, x := 0.0, y := 0.0, z := 0.0, key := "cyl") -> void:
 	put(key, Vector3(r*2,h,r*2), color, x, y+h/2, z)
 
 func ball(r: float, color: String, x: float, y: float, z: float, sy := 1.0) -> void:
 	put("ball", Vector3(r*2,r*2*sy,r*2), color, x, y, z)
-
-func roof(w: float, d: float, h: float, color: String, y: float, z := 0.0) -> void:
-	put("roof", Vector3(w,h,d), color, 0, y+h/2, z, Vector3.ZERO) 
-	var last: Array = cur[-1]
-	last[1].basis = Basis.from_scale(Vector3(w,h,d)) * Basis(Vector3.UP, PI/4)
-
-func block(w: float, h: float, d: float, wall: String, floors: int, x := 0.0, z := 0.0) -> void:
-	bx(w, h, d, wall, x, 0, z)
-	put("blob", Vector3(w*1.45, 1, d*1.45), "#ffffff", x, 0.015, z)
-	for f in floors:
-		var y := h*(f+0.3)/floors
-		bx(w+0.006, h*0.4/floors, d*0.7, "#31485c", x, y, z)
-		bx(w*0.75, h*0.4/floors, d+0.006, "#31485c", x, y, z)
 
 func tree(x: float, z: float, k: float, seed_: float) -> void:
 	cyl(0.035*k, 0.2*k, "#5d4330", x, 0, z)
@@ -204,6 +303,7 @@ func model(i: int, pipes_view: bool) -> void:
 	var t: String = q.t
 	var l: int = q.l
 	cur = []
+	face = Basis()
 	org = Vector3(x-H, 0, y-H)
 	var holder := Node3D.new()
 	holder.position = org
@@ -232,75 +332,43 @@ func model(i: int, pipes_view: bool) -> void:
 			var z: float = 13.1*s/2 + 0.05
 			bx(w, 0.03, 0.13, ["#8a4b24","#3d7a4a","#2f5f9e"][v], 0, 0.17, z)
 			for k in [-2,0,2]: bx(w/8, 0.032, 0.132, "#f4efe4", k*w/5, 0.17, z)
-			label(holder, "SKLEP", top+0.2)
+			put("sign_sklep", Vector3.ONE, "#ffd43b", 0, top+0.2, 0)
+			if rnd(x,y,21) > 0.45: put("car_"+["sedan","hatch","van"][v], Vector3.ONE*0.8, ["#c0392b","#e8e8e8","#2e6da4"][int(rnd(x,y,22)*3)], -0.12, 0.014, 0.41)
 		"office":
 			top = kit("large", 0.044, 1.0+(l-1)*0.25, "#ffffff")
 			cyl(0.01, 0.35, "#555555", 0, top, 0)
 		"hotel":
 			top = kit("medium", 0.054, 0.85+l*0.15, "#e8f0ff")
-			label(holder, "HOTEL", top+0.2)
+			put("sign_hotel", Vector3.ONE, "#ffd43b", 0, top+0.2, 0)
+			put("car_taxi", Vector3.ONE*0.8, "#f2b705", 0.14, 0.014, 0.42)
 		"fac":
-			top = Industry.factory(self, holder, l, q.on)
+			top = Industry.factory(self, l, q.on)
 		"power":
-			top = PowerPlant.build(self, holder, l)
-		"park":
-			bx(0.94, 0.03, 0.94, "#86b85a")
-			cyl(0.24, 0.08, "#d8c9a3"); cyl(0.17, 0.1, "#5aa9d6"); cyl(0.035, 0.3, "#d8c9a3")
-			for a in [Vector2(-0.33,-0.33),Vector2(0.33,-0.3),Vector2(0,0.35)]: tree(a.x, a.y, 0.8, 0.0)
-		"pump":
-			block(0.55, 0.4, 0.55, "#d9a066", 1)
-			roof(0.66, 0.66, 0.3, "#2e6da4", 0.42)
-			cyl(0.14, 0.3, "#4aa8e0", 0.32, 0, 0.3)
-			top = 0.7
+			top = PowerPlant.build(self, l)
 		"sew":
-			top = Industry.sewage(self, holder, l)
-		"wind":
-			cyl(0.05, 1.5, "#eef1f2", 0, 0, 0, "taper")
-			var r := Node3D.new()
-			r.position = Vector3(0,1.5,0.08)
-			for k in 3:
-				var p := Node3D.new()
-				p.rotation.z = k*TAU/3
-				var blade := MeshInstance3D.new()
-				var bm := BoxMesh.new(); bm.size = Vector3(0.07,0.62,0.02); bm.material = mats.get_or_add("blade", mat(Color("#f7f9fa")))
-				blade.mesh = bm; blade.position.y = 0.31
-				p.add_child(blade); r.add_child(p)
-			holder.add_child(r)
-			r.add_to_group("rotor")
-			ball(0.06, "#c0392b", 0, 1.5, 0.09)
-			top = 1.8
+			top = Industry.sewage(self, l)
+		"park":
+			top = Civic.park(self, l, rnd(x,y,11))
 		"school":
-			block(0.86, 0.55, 0.5, "#e8b44c", 2, 0, -0.12)
-			roof(0.92, 0.56, 0.2, "#9a5a45", 0.57, -0.12)
-			cyl(0.012, 0.8, "#555555", 0.3, 0, 0.32); bx(0.18, 0.11, 0.01, "#dd3333", 0.39, 0.68, 0.32)
-			top = 0.8
+			top = Civic.school(self, l)
 		"kinder":
-			block(0.7, 0.36, 0.5, "#f6d365", 1, 0, -0.14)
-			roof(0.8, 0.6, 0.28, "#3f9d8f", 0.38, -0.14)
-			var k := 0
-			for c in ["#e5484d","#3b82f6","#f2b705"]:
-				ball(0.07, c, -0.25+k*0.22, 0.07, 0.3); k += 1
-			top = 0.65
+			top = Civic.kinder(self, l)
 		"clinic":
-			block(0.76, 0.75, 0.6, "#f4f6f7", 3)
-			bx(0.26, 0.02, 0.08, "#d62f2f", -0.1, 0.75, 0.1); bx(0.08, 0.021, 0.26, "#d62f2f", -0.1, 0.75, 0.1)
-			top = 0.8
+			top = Civic.clinic(self, l)
 		"fire":
-			block(0.62, 0.5, 0.6, "#d2483a", 1, 0.08, 0)
-			for k in [-0.06,0.22]: bx(0.22, 0.28, 0.02, "#f4efe4", k, 0, 0.31)
-			block(0.2, 1.0, 0.2, "#d2483a", 4, -0.34, -0.2)
-			top = 1.0
+			top = Civic.fire(self, l)
+		"wind":
+			top = Civic.wind(self, l)
 		"airport":
-			bx(0.98, 0.02, 0.98, "#8f9296"); bx(0.24, 0.01, 0.96, "#3f4347", -0.3, 0.02)
-			for k in 5: bx(0.03, 0.005, 0.09, "#ffffff", -0.3, 0.031, -0.36+k*0.18)
-			block(0.34, 0.22, 0.5, "#e8e8e8", 1, 0.26, 0.2)
-			cyl(0.07, 0.8, "#dddddd", 0.3, 0, -0.28, "taper"); cyl(0.09, 0.14, "#9fd0e6", 0.3, 0.8, -0.28, "flare")
-			bx(0.08, 0.08, 0.5, "#f5f7f8", -0.02, 0.1, 0); bx(0.46, 0.02, 0.1, "#dfe5e8", -0.02, 0.13, 0.03)
-			bx(0.2, 0.02, 0.07, "#2e6da4", -0.02, 0.15, -0.21); bx(0.02, 0.14, 0.08, "#2e6da4", -0.02, 0.16, -0.22)
-			top = 1.0
-	if t in ["house","shop","fac","office","hotel","clinic","school","kinder","fire","pump","sew","power"]:
+			top = Civic.airport(self, l, q.on)
+		"pump":
+			face = Basis(Vector3.UP, river_yaw(x, y))
+			top = Civic.pump(self, l)
+			face = Basis()
+	if t in ["house","shop","office","hotel"]:
 		put("pad", Vector3(0.96, 0.012, 0.96), "#aba89f", 0, 0.006, 0)
-	if l > 1 and t != "" and t != "road": label(holder, "★".repeat(l-1), max(top,0.3)+0.15 if t in ["fac","sew","power"] else 0.14, Color("#ffd43b"), 30)
+	if l > 1 and t != "" and t != "road":
+		put("stars1" if l == 2 else "stars2", Vector3.ONE, "#ffd43b", 0, maxf(top,0.3)+0.15 if t in ["fac","sew","power","school","kinder","clinic","fire","airport","pump","wind"] else 0.14, 0)
 	if t in Game.BIZ:
 		var warn := "!" if not q.on else ("" if not pipes_view else ("BRAK WODY" if not q.water else ("BRAK KANAL." if not q.sew else "")))
 		if warn != "": label(holder, warn, max(top,0.3)+0.45, Color("#ff5a4f"), 56 if warn == "!" else 28)
@@ -313,12 +381,7 @@ func model(i: int, pipes_view: bool) -> void:
 			if game.inside(nx,ny) and game.node_cell(game.g[ny*N+nx]):
 				segs.append(Vector4(d.x*0.25, d.y*0.25, 0.5 if d.x != 0 else 0.11, 0.5 if d.y != 0 else 0.11))
 		for s in segs:
-			var m := MeshInstance3D.new()
-			var b := BoxMesh.new(); b.size = Vector3(s.z, 0.05, s.w)
-			var pm := mat(color); pm.no_depth_test = true; pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED; pm.render_priority = 1
-			b.material = mats.get_or_add("pipe"+color.to_html(), pm)
-			m.mesh = b; m.position = Vector3(s.x, 0.08, s.y)
-			holder.add_child(m)
+			put("pipe", Vector3(s.z, 0.05, s.w), "#"+color.to_html(), s.x, 0.08, s.y)
 	items[i] = cur
 	heights[i] = top
 	if extras.has(i): extras[i].queue_free(); extras.erase(i)
@@ -326,6 +389,38 @@ func model(i: int, pipes_view: bool) -> void:
 		add_child(holder); extras[i] = holder
 	else:
 		holder.free()
+
+# strona pola od rzeki (ujęcie wody obraca się frontem do niej)
+func river_yaw(x: int, y: int) -> float:
+	for d in [Vector2i(0,1), Vector2i(1,0), Vector2i(-1,0), Vector2i(0,-1)]:
+		if game.inside(x+d.x, y+d.y):
+			var c: Dictionary = game.g[(y+d.y)*N+x+d.x]
+			if c.t == "water" or c.br != "": return atan2(d.x, d.y)
+	return 0.0
+
+# chodniki wzdłuż krawędzi bez drogi, przejścia dla pieszych i latarnie
+func streetside(x: int, y: int, n: Array) -> void:
+	var free := Game.DIRS.filter(func(d): return not n.has(d))
+	for d in free:
+		var along: bool = d.x == 0
+		bx(1.0 if along else 0.115, 0.016, 0.115 if along else 1.0, "#b9b6ad", d.x*0.4425, 0.02, d.y*0.4425)
+	for a in n:
+		for b in n:
+			if a.x == 1 or (a.x == -1 and b.x == 0):
+				if b.x == 0 and a.y == 0: bx(0.115, 0.017, 0.115, "#b9b6ad", a.x*0.4425, 0.02, b.y*0.4425)
+	if n.size() >= 3:
+		for d in n:
+			for k in [-0.24, -0.12, 0.0, 0.12, 0.24]:
+				bx(0.11 if d.x != 0 else 0.055, 0.002, 0.055 if d.x != 0 else 0.11, "#e8e6de", d.x*0.4 + (0.0 if d.x != 0 else k), 0.024, d.y*0.4 + (k if d.x != 0 else 0.0))
+	if (x + y) % 2 == 0 and free.size() > 0:
+		var d: Vector2i = free[(x + 2*y) % free.size()]
+		var p := Vector3(d.x*0.465, 0, d.y*0.465)
+		var arm := Vector3(-d.x, 0, -d.y)*0.07
+		cyl(0.008, 0.25, "#3a4047", p.x, 0.02, p.z)
+		bx(absf(arm.x)+0.012, 0.008, absf(arm.z)+0.012, "#3a4047", p.x+arm.x/2, 0.262, p.z+arm.z/2)
+		bx(0.036, 0.012, 0.036, "#3a4047", p.x+arm.x, 0.258, p.z+arm.z)
+		lamp(0.028, 0.012, 0.028, "#ffdc96", p.x+arm.x, 0.246, p.z+arm.z)
+		put("glow", Vector3(0.62, 1, 0.62), "#ffffff", p.x+arm.x*1.6, 0.04, p.z+arm.z*1.6)
 
 func road(x: int, y: int, q: Dictionary) -> void:
 	var n := []
@@ -371,12 +466,14 @@ func road(x: int, y: int, q: Dictionary) -> void:
 	if br != "":
 		k = 0; rot = 0.0 if (vt and not hz) else PI/2; width = 0.6
 	cur.append(["road%d" % k, Transform3D(Basis(Vector3.UP, rot) * Basis.from_scale(Vector3(width,1,1)), org + Vector3(0,0.024,0)), Color.WHITE])
+	if br == "": streetside(x, y, n)
 
 func state_key(i: int, pipes_view: bool) -> String:
 	var q: Dictionary = game.g[i]
 	var x := i % N
 	var y := i / N
 	var extra := ""
+	if q.t == "pump": extra += str(river_yaw(x, y))
 	if q.t == "road" or q.t == "water":
 		for d in Game.DIRS:
 			var nx: int = x+d.x
@@ -401,6 +498,7 @@ func sync(tool: String) -> void:
 	for c in dirty: bake(c)
 	locks()
 	traffic()
+	if not dirty.is_empty(): life.rebuild()
 
 func bake(c: int) -> void:
 	if chunks.has(c): chunks[c].queue_free()
@@ -424,7 +522,10 @@ func bake(c: int) -> void:
 			mm.set_instance_color(j, by[key][j][2])
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
-		if key.begins_with("road") or key in ["blob","water","pad"]: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if key.begins_with("road") or key in NO_SHADOW: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif far: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		else: mi.add_to_group("shadow")
+		if far and not (key.begins_with("road") or key in NO_SHADOW): mi.add_to_group("shadow")
 		node.add_child(mi)
 	add_child(node)
 	chunks[c] = node
@@ -483,72 +584,101 @@ func plan(a: Dictionary) -> void:
 func bez(p: Array, t: float) -> Vector2:
 	return (p[0] as Vector2).bezier_interpolate(p[1], p[2], p[3], t)
 
-func make_car() -> Node3D:
-	var v := Node3D.new()
-	var bus := randf() < 0.12
-	var color := Color("#f2b705") if bus else Color(["#c0392b","#2e6da4","#e8e8e8","#e0a81e","#2f7d55"].pick_random())
-	var parts := [[Vector3(0.44 if bus else 0.34, 0.07, 0.17), Vector3(0,0.065,0), color]]
-	if bus:
-		parts.append([Vector3(0.42,0.09,0.165), Vector3(0,0.145,0), color])
-		parts.append([Vector3(0.38,0.045,0.17), Vector3(0.01,0.15,0), Color("#27394a")])
-	else:
-		parts.append([Vector3(0.17,0.065,0.155), Vector3(-0.02,0.13,0), Color("#27394a")])
-		parts.append([Vector3(0.12,0.012,0.158), Vector3(-0.025,0.168,0), color])
-	for wx in [-0.11,0.11]:
-		for wz in [-0.085,0.085]: parts.append([Vector3(0.065,0.065,0.028), Vector3(wx,0.033,wz), Color("#15171a")])
-	for p in parts:
-		var m := MeshInstance3D.new()
-		var b := BoxMesh.new(); b.size = p[0]
-		var cm := solid(p[2]); cm.set_shader_parameter("rough", 0.3)
-		b.material = mats.get_or_add("car"+(p[2] as Color).to_html(), cm)
-		m.mesh = b; m.position = p[1]
-		v.add_child(m)
-	var shade := MeshInstance3D.new()
-	shade.mesh = mats.get_or_add("carblob", blob_mesh())
-	shade.scale = Vector3(0.62 if bus else 0.5, 1, 0.3)
-	shade.position.y = 0.002
-	shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	v.add_child(shade)
-	return v
+const PAINTS := ["#c0392b","#2e6da4","#e8e8e8","#e0a81e","#2f7d55","#3a3f46","#8e44ad","#d97c2b","#8fb7c9"]
+const LENGTH := {"sedan":0.34, "hatch":0.28, "van":0.38, "truck":0.45, "bus":0.52, "taxi":0.34, "police":0.34, "ambulance":0.38}
+var fleet := {}     # typ -> MultiMesh (wszystkie auta jednego typu to jedno rysowanie)
+var shades: MultiMesh
+var beams: MultiMesh
+
+func pool(mesh: Mesh, size: int, shadow := false) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = size
+	mm.visible_instance_count = 0
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	mi.custom_aabb = AABB(Vector3(-50,-1,-50), Vector3(100,3,100))
+	if not shadow: mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	return mm
+
+func new_car() -> Dictionary:
+	var r := randf()
+	var type := "sedan"
+	for pair in [["sedan",0.28],["hatch",0.25],["van",0.12],["truck",0.1],["bus",0.1],["taxi",0.08],["police",0.04],["ambulance",0.03]]:
+		r -= pair[1]
+		if r <= 0.0:
+			type = pair[0]
+			break
+	var color: String = {"bus": ["#f2b705","#2e8b57","#c0392b"].pick_random(), "taxi":"#f2b705", "police":"#f4f6f7", "ambulance":"#f4f6f7"}.get(type, PAINTS.pick_random())
+	return {"type":type, "color":Color(color), "len_":LENGTH[type], "pos":Vector3.ZERO, "h":Vector2.RIGHT}
 
 func traffic() -> void:
+	if fleet.is_empty():
+		for k in LENGTH: fleet[k] = pool(meshes["car_"+k], 100)
+		shades = pool(meshes.blob, 100)
+		beams = pool(meshes.glow, 100)
 	var roads: Array = []
 	for i in game.g.size():
 		if game.g[i].t == "road":
 			var c := Vector2i(i%N, i/N)
 			if exits(c).size() > 0: roads.append(c)
-	var want: int = min(60, ceili(roads.size()*0.12))
+	var want: int = min(80, ceili(roads.size()*0.14))
 	for i in range(cars.size()-1, -1, -1):
 		var a: Dictionary = cars[i]
 		if i >= want or not is_road(a.c) or not is_road(a.c + a.dout):
-			a.v.queue_free(); cars.remove_at(i)
-	for tries in 200:
+			cars.remove_at(i)
+	for tries in 300:
 		if cars.size() >= want: break
 		var c: Vector2i = roads.pick_random()
 		if cars.any(func(a): return a.c == c): continue
-		var a := {"c":c, "din":exits(c).pick_random(), "t":randf()*0.5, "v":make_car(), "speed":0.7+randf()*0.35, "wait":0.0, "h":Vector2.RIGHT}
-		add_child(a.v)
+		var a := new_car()
+		a.merge({"c":c, "din":exits(c).pick_random(), "t":randf()*0.5, "speed":0.7+randf()*0.35, "wait":0.0})
 		plan(a)
 		pose(a)
 		cars.append(a)
+	draw_cars()
 
 func pose(a: Dictionary) -> void:
 	var q := bez(a.p, a.t)
 	a.h = (bez(a.p, min(1.0,a.t+0.02)) - bez(a.p, max(0.0,a.t-0.02))).normalized()
-	a.v.position = Vector3(q.x, 0.026, q.y)
-	a.v.rotation.y = atan2(-a.h.y, a.h.x)
+	a.pos = Vector3(q.x, 0.026, q.y)
+
+func draw_cars() -> void:
+	var used := {}
+	for k in fleet: used[k] = 0
+	var n := 0
+	for a in cars:
+		var h: Vector2 = a.h
+		var basis_ := Basis(Vector3.UP, atan2(-h.y, h.x))
+		var mm: MultiMesh = fleet[a.type]
+		var j: int = used[a.type]
+		mm.set_instance_transform(j, Transform3D(basis_, a.pos))
+		mm.set_instance_color(j, a.color)
+		used[a.type] = j+1
+		var ln: float = a.len_
+		shades.set_instance_transform(n, Transform3D(basis_ * Basis.from_scale(Vector3(ln*1.45, 1, 0.3)), a.pos + Vector3(0, 0.002, 0)))
+		shades.set_instance_color(n, Color.WHITE)
+		beams.set_instance_transform(n, Transform3D(basis_ * Basis.from_scale(Vector3(0.5, 1, 0.28)), a.pos + basis_.x*(ln/2+0.2) + Vector3(0, 0.006, 0)))
+		beams.set_instance_color(n, Color.WHITE)
+		n += 1
+	for k in fleet: (fleet[k] as MultiMesh).visible_instance_count = used[k]
+	shades.visible_instance_count = n
+	beams.visible_instance_count = n
 
 func animate(dt: float) -> void:
 	dt = min(dt, 0.05)
-	for r in get_tree().get_nodes_in_group("rotor"): r.rotation.z += dt*2.0
+	view()
 	for a in cars:
 		var blocked := false
 		if a.wait < 2.0:
 			for b in cars:
 				if is_same(a,b) or a.h.dot(b.h) < 0.5: continue
-				var d := Vector2(b.v.position.x - a.v.position.x, b.v.position.z - a.v.position.z)
+				var d := Vector2(b.pos.x - a.pos.x, b.pos.z - a.pos.z)
 				var f := d.dot(a.h)
-				if f > 0 and f < 0.5 and abs(d.cross(a.h)) < 0.15:
+				if f > 0 and f < (a.len_ + b.len_)/2 + 0.14 and abs(d.cross(a.h)) < 0.15:
 					blocked = true
 					break
 		if blocked:
@@ -563,3 +693,17 @@ func animate(dt: float) -> void:
 				a.c = nx; a.din = a.dout; a.t -= 1.0
 				plan(a)
 		pose(a)
+	draw_cars()
+
+# z daleka: bez cieni budynków i bez pieszych (i tak ich nie widać)
+func view() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null: return
+	var p := cam.global_position
+	var d := p.y / maxf(0.15, -(-cam.global_basis.z).y)
+	var now_far := d > (55.0 if far else 62.0)
+	life.people.visible = d < 48.0
+	if now_far == far: return
+	far = now_far
+	for n in get_tree().get_nodes_in_group("shadow"):
+		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if far else GeometryInstance3D.SHADOW_CASTING_SETTING_ON

@@ -12,12 +12,21 @@ const JOBS := {"shop":8,"fac":20,"office":30,"hotel":12,"airport":40}
 const UP := {"power":15,"park":3,"wind":4,"pump":10,"sew":20,"school":20,"clinic":25,"fire":15,"kinder":15,"road":1}
 const DIRS := [Vector2i(1,0),Vector2i(-1,0),Vector2i(0,1),Vector2i(0,-1)]
 const SAVE := "user://miasto.json"
+const TAX_MIN := 5
+const TAX_MAX := 20
+const LOANS := [2000, 5000, 10000]
+const INTEREST := 0.01      # odsetki miesięczne od pozostałego długu
+const LOAN_MONTHS := 40
 
 var g: Array = []
 var money := 2000
 var month := 0
 var own: Array = []
 var st := {}
+var tax := 10              # stawka podatku w %
+var loan := 0              # pozostały dług
+var loan_pay := 0          # rata kapitałowa na miesiąc
+var ty := {}               # cele, ranga, osiągnięcia, zdarzenia (tycoon.gd)
 
 func region(x: int, y: int) -> int:
 	for r in ISL.size():
@@ -46,6 +55,10 @@ func fresh() -> void:
 	money = 2000
 	month = 0
 	own = []
+	tax = 10
+	loan = 0
+	loan_pay = 0
+	ty = {}
 	for y in N:
 		for x in N:
 			var r := region(x,y)
@@ -60,7 +73,7 @@ func save() -> void:
 	var cells := []
 	for c in g: cells.append([c.t, c.l, c.p, c.br])
 	var f := FileAccess.open(SAVE, FileAccess.WRITE)
-	if f: f.store_string(JSON.stringify({"g":cells,"money":money,"month":month,"own":own}))
+	if f: f.store_string(JSON.stringify({"g":cells,"money":money,"month":month,"own":own,"tax":tax,"loan":loan,"loan_pay":loan_pay,"ty":ty}))
 
 func load_game() -> void:
 	if FileAccess.file_exists(SAVE):
@@ -77,6 +90,11 @@ func load_game() -> void:
 			month = int(d.month)
 			own = []
 			for r in d.own: own.append(int(r))
+			tax = clampi(int(d.get("tax", 10)), TAX_MIN, TAX_MAX)
+			loan = int(d.get("loan", 0))
+			loan_pay = int(d.get("loan_pay", 0))
+			var saved = d.get("ty", {})
+			ty = saved if saved is Dictionary else {}
 			calc()
 			return
 	fresh()
@@ -99,7 +117,12 @@ func calc() -> void:
 	var pop := 0; var jobs := 0; var used := 0; var hot := 0; var air := 0
 	var all := 0; var dry := 0; var dirty := 0; var pipes := 0; var cap := 0
 	var net := {}
+	var onn := {}          # działające budynki wg typu
+	for k in BIZ: onn[k] = 0
+	var no_road := 0; var no_power := 0; var shop_jobs := 0
+	var bridges := {}
 	for c in g:
+		if c.br != "": bridges[c.br] = true
 		c.water = false; c.sew = false; c.wet = false
 		if c.t == "power": cap += 30*c.l
 		elif c.t == "wind": cap += 10*c.l
@@ -128,8 +151,13 @@ func calc() -> void:
 		c.on = false
 		if t in BIZ:
 			var need: int = NEED.get(t, 1)
-			if by_road(i % N, i / N) and used + need <= cap:
+			var road_ok := by_road(i % N, i / N)
+			if not road_ok: no_road += 1
+			elif used + need > cap: no_power += 1
+			if road_ok and used + need <= cap:
 				c.on = true
+				onn[t] += 1
+				if t == "shop": shop_jobs += JOBS[t]*c.l
 				used += need
 				if t == "house": pop += c.l*6
 				else: jobs += JOBS[t]*c.l
@@ -151,13 +179,54 @@ func calc() -> void:
 	for k in ["school","clinic","fire","kinder"]:
 		if n[k] > 0 and lv[k]*200 >= pop: happy += 6
 		elif pop > 60: happy -= 4
-	var income := roundi(pop*1.2 + min(jobs,pop)*1.5 - n.road - n.power*15 - n.park*3 - n.wind*4 - n.pump*10 - n.sew*20 - n.school*20 - n.clinic*25 - n.fire*15 - n.kinder*15 - pipes*0.2 + hot*(50 if air > 0 else 25) + air*60)
-	st = {"pop":pop,"jobs":jobs,"used":used,"cap":cap,"happy":roundi(clamp(happy,0,100)),"income":income,"water":all-dry,"clean":all-dirty,"all":all,"net":net,"airport":air > 0}
+	# podatek: powyżej 10% ludzie narzekają, poniżej są zadowoleni
+	happy -= (tax-10)*2.5 if tax > 10 else (tax-10)*1.5
+	var fx: Dictionary = ty.get("fx", {})
+	if fx.get("k", "") == "fest": happy += 8
+	var k_tax := tax/10.0
+	var plus := [["Podatki mieszkańców", pop*1.2*k_tax], ["Podatki od firm", min(jobs,pop)*1.5*k_tax], ["Hotele", float(hot*(50 if air > 0 else 25))], ["Lotnisko", float(air*60)]]
+	if fx.get("k", "") == "tour": plus.append(["Turyści", float(fx.get("v", 0))])
+	var due := mini(loan_pay, loan)
+	var interest := ceili(loan*INTEREST)
+	var minus := [["Drogi", float(n.road)], ["Elektrownie i wiatraki", float(n.power*15 + n.wind*4)], ["Woda, ścieki i rury", n.pump*10 + n.sew*20 + pipes*0.2], ["Parki", float(n.park*3)], ["Szkoły i usługi", float(n.school*20 + n.clinic*25 + n.fire*15 + n.kinder*15)], ["Rata kredytu", float(due)], ["Odsetki od kredytu", float(interest)]]
+	var sum := 0.0
+	for a in plus: sum += a[1]
+	for a in minus: sum -= a[1]
+	st = {"pop":pop,"jobs":jobs,"used":used,"cap":cap,"happy":roundi(clamp(happy,0,100)),"income":roundi(sum),"water":all-dry,"clean":all-dirty,"all":all,"net":net,"airport":air > 0,
+		"n":n,"lv":lv,"on":onn,"no_road":no_road,"no_power":no_power,"shop_jobs":shop_jobs,"bridges":bridges.size(),"plus":plus,"minus":minus,"due":due}
+
+func take_loan(amount: int) -> String:
+	if loan > 0: return "Najpierw spłać poprzedni kredyt."
+	loan = amount
+	loan_pay = ceili(float(amount)/LOAN_MONTHS)
+	money += amount
+	calc()
+	return "Bank pożyczył %d zł. Rata co miesiąc: %d zł + odsetki." % [amount, loan_pay]
+
+func repay_loan() -> String:
+	if loan <= 0: return ""
+	if money < loan: return "Do spłaty zostało %d zł. Brakuje pieniędzy." % loan
+	money -= loan
+	loan = 0
+	loan_pay = 0
+	ty["repaid"] = true
+	calc()
+	return "Kredyt spłacony."
+
+func set_tax(v: int) -> void:
+	tax = clampi(v, TAX_MIN, TAX_MAX)
+	calc()
 
 func tick() -> void:
-	calc()
+	# st jest aktualne (każda zmiana mapy woła calc), więc liczymy tylko raz - po miesiącu
 	month += 1
 	money += st.income
+	if loan > 0:
+		loan -= st.due
+		if loan <= 0:
+			loan = 0
+			loan_pay = 0
+			ty["repaid"] = true
 	for c in g:
 		if c.t == "house" and c.on:
 			var top := 3 if c.water and c.sew else 1

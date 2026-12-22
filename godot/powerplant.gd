@@ -1,4 +1,5 @@
-# Elektrownia: chłodnie kominowe, maszynownia, komin, transformator i animacje
+# Elektrownia: chłodnie kominowe, maszynownia, komin, transformator i animacje.
+# Wszystko trafia do paczek sektora (world.put), bez osobnych węzłów.
 extends RefCounted
 
 # hiperboloida chłodni (powłoka zewnętrzna i wewnętrzna)
@@ -29,42 +30,13 @@ static func tower_mesh(mat: Material) -> ArrayMesh:
 	st.set_material(mat)
 	return st.commit()
 
-static func steam(count: int, color: Color, rise: float) -> MultiMeshInstance3D:
-	var m := ShaderMaterial.new()
-	m.shader = load("res://shaders/steam.gdshader")
-	m.set_shader_parameter("color", color)
-	m.set_shader_parameter("rise", rise)
-	var q := QuadMesh.new()
-	q.material = m
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_custom_data = true
-	mm.mesh = q
-	mm.instance_count = count
+# kłęby pary/dymu (shaders/steam.gdshader): jedna instancja na kłąb
+static func steam(w, count: int, color: String, rise: float, x: float, y: float, z: float) -> void:
 	for i in count:
-		mm.set_instance_transform(i, Transform3D())
-		mm.set_instance_custom_data(i, Color(float(i) / count, 0, 0, 0))
-	var node := MultiMeshInstance3D.new()
-	node.multimesh = mm
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.custom_aabb = AABB(Vector3(-1, -0.5, -1), Vector3(2.5, rise + 1.2, 2))
-	return node
-
-static func shader_part(mesh: PrimitiveMesh, shader: String, params: Dictionary, pos: Vector3, cache: Dictionary, key: String) -> MeshInstance3D:
-	if not cache.has(key):
-		var m := ShaderMaterial.new()
-		m.shader = load(shader)
-		for p in params: m.set_shader_parameter(p, params[p])
-		mesh.material = m
-		cache[key] = mesh
-	var node := MeshInstance3D.new()
-	node.mesh = cache[key]
-	node.position = pos
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return node
+		w.put("steam", Vector3(1.0 + float(i)/count, rise, 1.0), color, x, y, z)
 
 # w = świat (world.gd), holder = węzeł pola na animacje
-static func build(w, holder: Node3D, level: int) -> float:
+static func build(w, level: int) -> float:
 	w.put("pad", Vector3(0.98, 0.014, 0.98), "#8d8f8c", 0, 0.008, 0)
 	# chłodnie
 	var towers := [Vector3(-0.24, 0.0, -0.22), Vector3(0.22, 0.0, -0.25)]
@@ -74,39 +46,27 @@ static func build(w, holder: Node3D, level: int) -> float:
 		var s := 0.42 if i == 0 else 0.36
 		w.put("tower", Vector3(s, h, s), "#ffffff", p.x, 0.012, p.z)
 		w.put("blob", Vector3(s*1.5, 1, s*1.5), "#ffffff", p.x, 0.017, p.z)
-		var cloud := steam(10 + level*3, Color(0.96, 0.97, 0.99, 0.85), 0.9 + level*0.15)
-		cloud.position = Vector3(p.x, h - 0.02, p.z)
-		holder.add_child(cloud)
+		steam(w, 10 + level*3, "#f5f7fcd9", 0.9 + level*0.15, p.x, h - 0.02, p.z)
 	# maszynownia z cegły, okna i dach
 	w.put("brick", Vector3(0.52, 0.22, 0.28), "#ffffff", -0.16, 0.12, 0.26)
 	w.put("metal", Vector3(0.55, 0.035, 0.31), "#b9c2c8", -0.16, 0.248, 0.26)
 	w.put("blob", Vector3(0.72, 1, 0.45), "#ffffff", -0.16, 0.017, 0.26)
 	for k in 5:
-		holder.add_child(shader_part(BoxMesh.new(), "res://shaders/blink.gdshader", {"color": Color("#ffd97a"), "rate": 0.11, "duty": 0.9},
-			Vector3(-0.36 + k*0.1, 0.13, 0.401), w.mats, "pp_window"))
-		var win: MeshInstance3D = holder.get_child(holder.get_child_count()-1)
-		win.scale = Vector3(0.05, 0.09, 0.006)
+		w.put("screen", Vector3(0.05, 0.09, 0.006), "#ffd97a", -0.36 + k*0.1, 0.13, 0.401)
 	# rury z chłodni do maszynowni
 	for x in [-0.24, 0.02]:
 		w.put("metal", Vector3(0.045, 0.045, 0.26), "#d8a13a", x, 0.07, 0.03)
 	# wentylatory na dachu
 	for x in [-0.3, -0.04]:
 		w.cyl(0.062, 0.03, "#5b646b", x, 0.265, 0.26)
-		for a in 2:
-			var blade := BoxMesh.new()
-			blade.size = Vector3(0.11 if a == 0 else 0.022, 0.008, 0.022 if a == 0 else 0.11)
-			holder.add_child(shader_part(blade, "res://shaders/fan.gdshader", {}, Vector3(x, 0.302, 0.26), w.mats, "pp_fan%d" % a))
+		w.put("fan", Vector3(0.11, 0.008, 0.022), "#d1d9de", x, 0.302, 0.26)
+		w.put("fan", Vector3(0.022, 0.008, 0.11), "#d1d9de", x, 0.302, 0.26)
 	# komin w pasy, z lampą ostrzegawczą i dymem
 	var top := 0.75 + level*0.12
 	for k in 6:
 		w.cyl(0.042 - k*0.003, top/6.0, "#c9362c" if k % 2 == 1 else "#e9e6df", 0.37, k*top/6.0, 0.1)
-	holder.add_child(shader_part(SphereMesh.new(), "res://shaders/blink.gdshader", {"rate": 0.9, "jitter": 1.0, "duty": 0.5, "color": Color("#ff2a12")},
-		Vector3(0.37, top + 0.025, 0.14), w.mats, "pp_lamp"))
-	var lamp: MeshInstance3D = holder.get_child(holder.get_child_count()-1)
-	lamp.scale = Vector3.ONE*0.045
-	var smoke := steam(8, Color(0.55, 0.57, 0.6, 0.6), 0.8)
-	smoke.position = Vector3(0.37, top, 0.1)
-	holder.add_child(smoke)
+	w.put("blink", Vector3(0.045, 0.045, 0.045), "#ff2a12", 0.37, top + 0.025, 0.14)
+	steam(w, 8, "#8c9199a0", 0.8, 0.37, top, 0.1)
 	# transformatory i iskry
 	for x in [0.18, 0.36]:
 		w.put("metal", Vector3(0.11, 0.1, 0.13), "#6f8590", x, 0.064, 0.33)
@@ -114,9 +74,5 @@ static func build(w, holder: Node3D, level: int) -> float:
 			w.cyl(0.012, 0.07, "#e8d9b0", x+dx, 0.11, 0.33)
 	w.put("box", Vector3(0.24, 0.006, 0.006), "#2b2f33", 0.27, 0.182, 0.33)
 	for x in [0.24, 0.31]:
-		var spark := shader_part(BoxMesh.new(), "res://shaders/blink.gdshader", {"rate": 0.7, "jitter": 1.0, "duty": 0.14, "color": Color("#7fd4ff")},
-			Vector3(x, 0.19, 0.33), w.mats, "pp_spark")
-		spark.scale = Vector3(0.045, 0.045, 0.045)
-		spark.rotation = Vector3(0.6, 0.4, 0.7)
-		holder.add_child(spark)
+		w.put("spark", Vector3(0.04, 0.04, 0.04), "#7fd4ff", x, 0.19, 0.33, Vector3(0.6, 0.4, 0.7))
 	return top

@@ -22,7 +22,21 @@ var wet := 0.0
 var cold := 0.0
 var until := 40.0
 var flash := 0.0
+# pora dnia: pełna doba trwa DAY sekund; jasno przez większość czasu, noc krótka
+const DAY := 420.0
+var clock := DAY*0.08
 signal changed(name_: String)
+
+# 0 = dzień, 1 = noc
+func night() -> float:
+	var t := fmod(clock/DAY, 1.0)
+	if t < 0.04: return 1.0 - smoothstep(-0.05, 0.04, t)
+	if t > 0.95: return 1.0 - smoothstep(0.95, 1.04, t)
+	return smoothstep(0.6, 0.72, t)
+
+# do testów: t w ułamku doby (0.3 = południe, 0.66 = zmierzch, 0.82 = noc)
+func set_time(t: float) -> void:
+	clock = DAY*t
 
 func setup(sun_: DirectionalLight3D, env_: Environment) -> void:
 	sun = sun_
@@ -101,22 +115,27 @@ func apply(dt: float, dist: float, vx: float, vz: float, snap := false) -> void:
 	flash = max(0.0, flash-dt)
 	if goal.n == "Burza" and randf() < dt*0.18: flash = 0.16
 	var bolt := 1.6 if flash > 0.0 and fmod(flash, 0.08) > 0.03 else 0.0
-	sun.light_energy = now.sun + bolt
-	sun.light_color = now.sc
-	env.ambient_light_energy = now.amb + bolt*0.4
-	env.ambient_light_color = now.ac
-	sky_mat.set_shader_parameter("top_color", now.top)
-	sky_mat.set_shader_parameter("horizon_color", now.hor)
+	clock += dt
+	var n := night()
+	var dusk := 4.0*n*(1.0-n)*clampf(1.0 - now.cover, 0.2, 1.0)
+	# noc to jasne, niebieskie światło księżyca, żeby dało się grać
+	sun.light_energy = lerpf(now.sun, 0.66, n) + bolt
+	sun.light_color = (now.sc as Color).lerp(Color("#90a8ee"), n).lerp(Color("#ff9a4a"), dusk*0.75)
+	env.ambient_light_energy = lerpf(now.amb, 1.2, n) + bolt*0.4
+	env.ambient_light_color = (now.ac as Color).lerp(Color("#7d92d0"), n).lerp(Color("#d0a0a0"), dusk*0.3)
+	var horizon := (now.hor as Color).lerp(Color("#1c2a50"), n).lerp(Color("#f08a58"), dusk*0.65)
+	sky_mat.set_shader_parameter("top_color", (now.top as Color).lerp(Color("#0a1230"), n))
+	sky_mat.set_shader_parameter("horizon_color", horizon)
 	env.fog_enabled = now.fog > 0.0005
-	env.fog_light_color = now.hor
+	env.fog_light_color = horizon
 	env.fog_density = now.fog * clamp(30.0/dist, 0.2, 2.0)
 	env.fog_sky_affect = 0.3
 	RenderingServer.global_shader_parameter_set("cloud_cover", now.cover)
 	RenderingServer.global_shader_parameter_set("wet_amt", wet)
 	RenderingServer.global_shader_parameter_set("snow_amt", cold)
-	RenderingServer.global_shader_parameter_set("lamps", clamp((1.6-now.sun)*0.9, 0.0, 1.0))
+	RenderingServer.global_shader_parameter_set("lamps", maxf(clampf((1.6-now.sun)*0.9, 0.0, 1.0)*0.7, smoothstep(0.3, 0.75, n)))
 	cloud_mat.set_shader_parameter("fade", smoothstep(32.0, 75.0, dist)*0.8)
-	cloud_mat.set_shader_parameter("light", clamp(0.35+now.sun*0.35, 0.4, 1.0))
+	cloud_mat.set_shader_parameter("light", clamp(0.35+now.sun*0.35, 0.4, 1.0)*(1.0 - n*0.7))
 	clouds.visible = dist > 32.0
 	var spread := clampf(dist/24.0, 0.6, 3.0)
 	for pair in [[rain, now.rain], [snow, now.snow]]:

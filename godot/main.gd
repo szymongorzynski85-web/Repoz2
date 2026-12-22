@@ -5,6 +5,9 @@ const Game := preload("res://game.gd")
 const World := preload("res://world.gd")
 const Weather := preload("res://weather.gd")
 const Updater := preload("res://updater.gd")
+const Tycoon := preload("res://tycoon.gd")
+const Hud := preload("res://hud.gd")
+const MONTH := 4.0         # sekund na miesiąc przy 1x
 const N := 96
 const H := (N-1)/2.0
 const CAT := {"Dom i drogi":["road","house","shop","park"],"Prąd i fabryki":["power","fac"],"Usługi":["fire","kinder","school","clinic"],"Woda i wiatr":["pipe","pump","sew","wind"],"Biznes":["office","hotel","airport"],"Mosty":["bwood","bstone","bsteel","bsusp"]}
@@ -15,6 +18,12 @@ var game := Game.new()
 var world := World.new()
 var weather := Weather.new()
 var updater := Updater.new()
+var tycoon := Tycoon.new()
+var hud := Hud.new()
+var timer := Timer.new()
+var speed := 1             # 0 = pauza, 1, 3
+var last_save := 0
+var top_box: VBoxContainer
 var update_button: Button
 var sun := DirectionalLight3D.new()
 var cam := Camera3D.new()
@@ -110,13 +119,37 @@ func _ready() -> void:
 	mark.mesh = p; mark.visible = false
 	add_child(mark)
 	build_ui()
-	var timer := Timer.new()
-	timer.wait_time = 4.0
+	tycoon.game = game
+	hud.setup(self)
+	timer.wait_time = MONTH
 	timer.autostart = true
-	timer.timeout.connect(func(): game.tick(); refresh(); game.save())
+	timer.timeout.connect(month_passed)
 	add_child(timer)
+	progress()
 	refresh()
 	say("Zacznij od elektrowni, drogi i domów. Stuknij zamgloną wyspę, by ją kupić.")
+
+func month_passed() -> void:
+	game.tick()
+	progress(true)
+	refresh()
+	# przy 3x nie zapisujemy co miesiąc, żeby telefon nie przycinał
+	if Time.get_ticks_msec() - last_save > 3500:
+		last_save = Time.get_ticks_msec()
+		game.save()
+
+# cele, ranga, osiągnięcia i (co miesiąc) zdarzenia
+func progress(month_end := false) -> void:
+	for text in tycoon.update(month_end): hud.news(text)
+
+func set_speed(v: int) -> void:
+	speed = v
+	timer.paused = v == 0
+	if v > 0:
+		var left: float = timer.time_left*timer.wait_time
+		timer.wait_time = MONTH/v
+		timer.start(clampf(left/MONTH/v, 0.05, MONTH/v))
+		timer.wait_time = MONTH/v
 
 func build_ui() -> void:
 	var layer := CanvasLayer.new()
@@ -143,7 +176,7 @@ func build_ui() -> void:
 	msg.add_theme_color_override("font_color", Color("#ffe08a"))
 	msg.custom_minimum_size.y = 36
 	tv.add_child(stat)
-	tv.add_child(msg)
+	top_box = tv       # msg trafia do dymka nad mapą (hud.gd)
 	var ctl := HBoxContainer.new()
 	tv.add_child(ctl)
 	for a in [["<", func(): turn(-PI/8,0,1)],[">", func(): turn(PI/8,0,1)],["▲", func(): turn(0,0.2,1)],["▼", func(): turn(0,-0.2,1)],["+", func(): turn(0,0,0.8)],["−", func(): turn(0,0,1.25)],["Widok", next_view],["Pogoda", weather.next]]:
@@ -191,7 +224,7 @@ func build_ui() -> void:
 			new_armed = Time.get_ticks_msec(); nb.text = "Na pewno?"
 			get_tree().create_timer(3).timeout.connect(func(): nb.text = "Od nowa")
 			return
-		game.fresh(); sel = Vector2i(-1,-1); nb.text = "Od nowa"; refresh(); game.save())
+		game.fresh(); sel = Vector2i(-1,-1); nb.text = "Od nowa"; hud.reset(); progress(); refresh(); game.save())
 	foot.add_child(nb)
 	add_child(updater)
 	update_button = button(updater.idle_text(), func():
@@ -233,11 +266,13 @@ func pick_tool(k: String) -> void:
 
 func say(text: String) -> void:
 	msg.text = text
+	hud.said()
 
 func refresh() -> void:
 	var s := game.st
 	stat.text = "%d zł   %s%d/mies.   Ludzie %d   Praca %d\nPrąd %d/%d   Woda %d/%d   Kanal. %d/%d\nZadowolenie %d%%   Miesiąc %d" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, s.happy, game.month]
 	world.sync(tool)
+	hud.refresh()
 	show_info()
 
 func next_view() -> void:
@@ -265,7 +300,7 @@ func _process(dt: float) -> void:
 	place_camera()
 	sun.directional_shadow_max_distance = clamp(dist*2.2, 18.0, 160.0)
 	weather.apply(dt, dist, vx, vz)
-	world.animate(dt)
+	world.animate(dt*speed)
 	mark.visible = sel.x >= 0
 	if sel.x >= 0:
 		mark.position = Vector3(sel.x-H, 0.05, sel.y-H)
@@ -316,6 +351,7 @@ func act(c: Vector2i) -> void:
 	var text := game.build(tool, c.x, c.y)
 	say(text)
 	if before != game.money:
+		progress()
 		refresh()
 		game.save()
 	else:
@@ -384,7 +420,7 @@ func show_info() -> void:
 		info_box.add_child(button("Kup za %d zł" % Game.PRICE[game.own.size()], func():
 			say(game.buy(r))
 			if not game.locked(r): sel = Vector2i(-1,-1)
-			refresh(); game.save()))
+			progress(); refresh(); game.save()))
 	else:
 		line("Most" if q.br != "" else (Game.T[t][0] if Game.T.has(t) else "Rura"), "")
 		var upg := Game.T.has(t) and t != "road"
@@ -397,10 +433,10 @@ func show_info() -> void:
 			line("Kanalizacja", ok.call(q.sew))
 			if t == "house":
 				line("Mieszkańcy", str(l*6 if q.on else 0))
-				line("Podatki", "%d zł/mies." % (roundi(l*6*1.2) if q.on else 0))
+				line("Podatki", "%d zł/mies." % (roundi(l*6*1.2*game.tax/10.0) if q.on else 0))
 			else:
 				line("Miejsca pracy", str(Game.JOBS[t]*l if q.on else 0))
-				line("Dochód z pracy", "do %d zł/mies." % (roundi(Game.JOBS[t]*l*1.5) if q.on else 0))
+				line("Dochód z pracy", "do %d zł/mies." % (roundi(Game.JOBS[t]*l*1.5*game.tax/10.0) if q.on else 0))
 			if t == "hotel": line("Goście", "%d zł/mies." % (l*(50 if game.st.airport else 25) if q.on else 0))
 			if t == "airport": line("Loty", "%d zł/mies." % (l*60 if q.on else 0))
 		if t == "power" or t == "wind": line("Moc", str((30 if t == "power" else 10)*l))
@@ -412,7 +448,7 @@ func show_info() -> void:
 		var price := game.up_price(q) if upg else 0
 		if price > 0:
 			info_box.add_child(button("Ulepsz za %d zł" % price, func():
-				say(game.build("up", sel.x, sel.y)); refresh(); game.save()))
+				say(game.build("up", sel.x, sel.y)); progress(); refresh(); game.save()))
 	info_box.add_child(button("Zamknij", func(): sel = Vector2i(-1,-1); show_info(), 32))
 	info.reset_size.call_deferred()
 

@@ -1,0 +1,430 @@
+# Kamera, sterowanie dotykiem i menu
+extends Node3D
+
+const Game := preload("res://game.gd")
+const World := preload("res://world.gd")
+const Weather := preload("res://weather.gd")
+const Updater := preload("res://updater.gd")
+const N := 96
+const H := (N-1)/2.0
+const CAT := {"Dom i drogi":["road","house","shop","park"],"Prąd i fabryki":["power","fac"],"Usługi":["fire","kinder","school","clinic"],"Woda i wiatr":["pipe","pump","sew","wind"],"Biznes":["office","hotel","airport"],"Mosty":["bwood","bstone","bsteel","bsusp"]}
+const CARE := ["school","kinder","clinic","fire"]
+const VIEWS := [["Ukośny",0.75,34.0],["Z góry",1.54,120.0],["Z ulicy",0.2,9.0]]
+
+var game := Game.new()
+var world := World.new()
+var weather := Weather.new()
+var updater := Updater.new()
+var update_button: Button
+var sun := DirectionalLight3D.new()
+var cam := Camera3D.new()
+var mark := MeshInstance3D.new()
+var tool := "power"
+var sel := Vector2i(-1,-1)
+var vx := 0.0
+var vz := 0.0
+var yaw := PI/4
+var pitch := 0.75
+var dist := 24.0
+var view_i := 0
+var touches := {}
+var moved := 0.0
+var multi := false
+var stat: Label
+var msg: Label
+var row: HBoxContainer
+var buttons := {}
+var tabs := {}
+var info: PanelContainer
+var info_box: VBoxContainer
+var top_ui: Control
+var bottom_ui: Control
+var new_armed := 0.0
+
+func style(c: String, border := "", radius := 10) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(c)
+	s.set_corner_radius_all(radius)
+	s.set_content_margin_all(6)
+	if border != "":
+		s.set_border_width_all(2)
+		s.border_color = Color(border)
+	return s
+
+func theme_() -> Theme:
+	var t := Theme.new()
+	t.default_font_size = 14
+	t.set_stylebox("normal","Button", style("#1d4250","#3c6676"))
+	t.set_stylebox("hover","Button", style("#1d4250","#3c6676"))
+	t.set_stylebox("pressed","Button", style("#f2b705"))
+	t.set_stylebox("hover_pressed","Button", style("#f2b705"))
+	t.set_stylebox("focus","Button", StyleBoxEmpty.new())
+	for c in ["font_pressed_color","font_hover_pressed_color"]: t.set_color(c,"Button", Color("#17323b"))
+	t.set_color("font_color","Button", Color("#eef6f8"))
+	t.set_color("font_hover_color","Button", Color("#eef6f8"))
+	t.set_stylebox("panel","PanelContainer", style("#17323bee","",0))
+	return t
+
+func button(text: String, fn: Callable, min_h := 40) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size.y = min_h
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.focus_mode = Control.FOCUS_NONE
+	b.clip_text = true
+	b.pressed.connect(fn)
+	return b
+
+func wrap_label(size := 14) -> Label:
+	var l := Label.new()
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", size)
+	return l
+
+func _ready() -> void:
+	game.load_game()
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.environment = e
+	add_child(env)
+	sun.rotation = Vector3(-0.72, -0.35, 0)
+	sun.shadow_enabled = true
+	sun.shadow_bias = 0.08
+	sun.shadow_normal_bias = 1.6
+	sun.shadow_blur = 1.2
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	add_child(sun)
+	add_child(weather)
+	weather.setup(sun, e)
+	weather.changed.connect(func(n): say("Pogoda: " + n))
+	add_child(world)
+	world.setup(game)
+	cam.fov = 40
+	cam.far = 900
+	add_child(cam)
+	var p := PlaneMesh.new(); p.size = Vector2.ONE
+	var mm := StandardMaterial3D.new(); mm.albedo_color = Color(1,1,1,0.45); mm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	p.material = mm
+	mark.mesh = p; mark.visible = false
+	add_child(mark)
+	build_ui()
+	var timer := Timer.new()
+	timer.wait_time = 4.0
+	timer.autostart = true
+	timer.timeout.connect(func(): game.tick(); refresh(); game.save())
+	add_child(timer)
+	refresh()
+	say("Zacznij od elektrowni, drogi i domów. Stuknij zamgloną wyspę, by ją kupić.")
+
+func build_ui() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.theme = theme_()
+	layer.add_child(root)
+	var screen := VBoxContainer.new()
+	screen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(screen)
+	# góra
+	top_ui = PanelContainer.new()
+	screen.add_child(top_ui)
+	var tv := VBoxContainer.new()
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_top", 26)
+	m.add_child(tv)
+	top_ui.add_child(m)
+	stat = wrap_label(15)
+	msg = wrap_label(13)
+	msg.add_theme_color_override("font_color", Color("#ffe08a"))
+	msg.custom_minimum_size.y = 36
+	tv.add_child(stat)
+	tv.add_child(msg)
+	var ctl := HBoxContainer.new()
+	tv.add_child(ctl)
+	for a in [["<", func(): turn(-PI/8,0,1)],[">", func(): turn(PI/8,0,1)],["▲", func(): turn(0,0.2,1)],["▼", func(): turn(0,-0.2,1)],["+", func(): turn(0,0,0.8)],["−", func(): turn(0,0,1.25)],["Widok", next_view],["Pogoda", weather.next]]:
+		var b := button(a[0], a[1], 34)
+		if a[0].length() < 3:
+			b.size_flags_horizontal = Control.SIZE_FILL
+			b.custom_minimum_size.x = 34
+		else:
+			b.add_theme_font_size_override("font_size", 13)
+		ctl.add_child(b)
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen.add_child(gap)
+	# dół
+	bottom_ui = PanelContainer.new()
+	screen.add_child(bottom_ui)
+	var bv := VBoxContainer.new()
+	bottom_ui.add_child(bv)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	bv.add_child(grid)
+	for name_ in CAT:
+		var b := button(name_, show_cat.bind(name_), 34)
+		b.toggle_mode = true
+		grid.add_child(b)
+		tabs[name_] = b
+	row = HBoxContainer.new()
+	bv.add_child(row)
+	var foot := HBoxContainer.new()
+	bv.add_child(foot)
+	for k in Game.T:
+		var label_: String = Game.T[k][0]
+		if Game.T[k][1] > 0: label_ += "\n%d zł" % Game.T[k][1]
+		elif k == "up": label_ += "\nbudynek"
+		else: label_ += "\ni przesuń"
+		var b := button(label_, pick_tool.bind(k), 48)
+		b.toggle_mode = true
+		b.add_theme_font_size_override("font_size", 13)
+		buttons[k] = b
+	for k in ["up","doze","pan"]: foot.add_child(buttons[k])
+	var nb := button("Od nowa", func(): pass, 48)
+	nb.pressed.connect(func():
+		if Time.get_ticks_msec() - new_armed > 3000:
+			new_armed = Time.get_ticks_msec(); nb.text = "Na pewno?"
+			get_tree().create_timer(3).timeout.connect(func(): nb.text = "Od nowa")
+			return
+		game.fresh(); sel = Vector2i(-1,-1); nb.text = "Od nowa"; refresh(); game.save())
+	foot.add_child(nb)
+	add_child(updater)
+	update_button = button(updater.idle_text(), func():
+		game.save()
+		updater.press(), 32)
+	update_button.add_theme_font_size_override("font_size", 12)
+	bv.add_child(update_button)
+	updater.status.connect(func(text, available):
+		update_button.text = text
+		for s in ["normal","hover","pressed"]:
+			if available: update_button.add_theme_stylebox_override(s, style("#2e8b57","#8fe3b0"))
+			else: update_button.remove_theme_stylebox_override(s)
+		if available: say("Jest nowa wersja gry. Stuknij zielony przycisk na dole."))
+	updater.check.call_deferred()
+	var pad := Control.new(); pad.custom_minimum_size.y = 12
+	bv.add_child(pad)
+	# panel statystyk
+	info = PanelContainer.new()
+	info.add_theme_stylebox_override("panel", style("#ffffff","",14))
+	info.visible = false
+	info_box = VBoxContainer.new()
+	info_box.custom_minimum_size.x = 200
+	info.add_child(info_box)
+	root.add_child(info)
+	show_cat("Prąd i fabryki")
+	buttons[tool].button_pressed = true
+
+func show_cat(name_: String) -> void:
+	for c in row.get_children(): row.remove_child(c)
+	for k in CAT[name_]: row.add_child(buttons[k])
+	for n in tabs: tabs[n].button_pressed = n == name_
+
+func pick_tool(k: String) -> void:
+	tool = k
+	sel = Vector2i(-1,-1)
+	for n in buttons: buttons[n].button_pressed = n == k
+	say({"pan":"Stuknij budynek, by zobaczyć statystyki. Przeciągaj, by przesuwać mapę.","up":"Stuknij budynek, by go ulepszyć (maks. poziom 3).","pipe":"Przeciągaj, by kłaść rury. Mogą iść pod drogą.","pump":"Postaw przy rzece i połącz rurami z domami.","sew":"Połącz rurami z domami, by odbierać ścieki.","road":"Przeciągaj palcem, by rysować drogę. Dwoma palcami przesuwasz i obracasz."}.get(k,""))
+	refresh()
+
+func say(text: String) -> void:
+	msg.text = text
+
+func refresh() -> void:
+	var s := game.st
+	stat.text = "%d zł   %s%d/mies.   Ludzie %d   Praca %d\nPrąd %d/%d   Woda %d/%d   Kanal. %d/%d\nZadowolenie %d%%   Miesiąc %d" % [game.money, "+" if s.income >= 0 else "", s.income, s.pop, s.jobs, s.used, s.cap, s.water, s.all, s.clean, s.all, s.happy, game.month]
+	world.sync(tool)
+	show_info()
+
+func next_view() -> void:
+	view_i = (view_i+1) % 3
+	pitch = VIEWS[view_i][1]
+	dist = VIEWS[view_i][2]
+	say("Kamera: " + VIEWS[view_i][0])
+
+func turn(dyaw: float, dp: float, z: float) -> void:
+	yaw += dyaw
+	pitch = clamp(pitch+dp, 0.15, 1.54)
+	dist = clamp(dist*z, 4, 220)
+
+func move(d: Vector2) -> void:
+	var k := dist*0.0017
+	vx = clamp(vx - cos(yaw)*d.x*k - sin(yaw)*d.y*k, -46, 46)
+	vz = clamp(vz + sin(yaw)*d.x*k - cos(yaw)*d.y*k, -46, 46)
+
+func place_camera() -> void:
+	var h := cos(pitch)*dist
+	cam.position = Vector3(vx + sin(yaw)*h, sin(pitch)*dist, vz + cos(yaw)*h)
+	cam.look_at(Vector3(vx,0,vz))
+
+func _process(dt: float) -> void:
+	place_camera()
+	sun.directional_shadow_max_distance = clamp(dist*2.2, 18.0, 160.0)
+	weather.apply(dt, dist, vx, vz)
+	world.animate(dt)
+	mark.visible = sel.x >= 0
+	if sel.x >= 0:
+		mark.position = Vector3(sel.x-H, 0.05, sel.y-H)
+		place_info()
+
+func ground_pick(pos: Vector2) -> Vector2i:
+	var o := cam.project_ray_origin(pos)
+	var d := cam.project_ray_normal(pos)
+	if d.y >= -0.001: return Vector2i(-1,-1)
+	var p := o + d*(-o.y/d.y)
+	var c := Vector2i(floori(p.x + N/2.0), floori(p.z + N/2.0))
+	return c if game.inside(c.x,c.y) else Vector2i(-1,-1)
+
+# stuknięcie w bryłę budynku (także w dach wysokiego)
+func building_pick(pos: Vector2) -> Vector2i:
+	var o := cam.project_ray_origin(pos)
+	var d := cam.project_ray_normal(pos)
+	var best := INF
+	var out := Vector2i(-1,-1)
+	for i in world.heights:
+		var h: float = world.heights[i]
+		if h <= 0.05: continue
+		var box := AABB(Vector3(i%N-H-0.4, 0, i/N-H-0.4), Vector3(0.8, h, 0.8))
+		var hit = box.intersects_ray(o, d)
+		if hit != null and o.distance_to(hit) < best:
+			best = o.distance_to(hit)
+			out = Vector2i(i%N, i/N)
+	return out
+
+func act(c: Vector2i) -> void:
+	if c.x < 0: return
+	var q: Dictionary = game.g[c.y*N+c.x]
+	if game.locked(game.region(c.x,c.y)):
+		sel = c
+		say("Ta wyspa jest zablokowana. Kup ją, by budować.")
+		show_info()
+		return
+	if tool == "pan":
+		sel = c if (q.t != "" and q.t != "tree" and q.t != "water") or q.p else Vector2i(-1,-1)
+		show_info()
+		return
+	if not is_paint() and tool != "up" and q.t != "road" and Game.T.has(q.t):
+		sel = c
+		show_info()
+		return
+	sel = Vector2i(-1,-1)
+	var before := game.money
+	var text := game.build(tool, c.x, c.y)
+	say(text)
+	if before != game.money:
+		refresh()
+		game.save()
+	else:
+		show_info()
+
+func is_paint() -> bool:
+	return tool in ["road","doze","pipe"] or tool.begins_with("b")
+
+func two() -> Array:
+	var a: Array = touches.values()
+	return [a[0].distance_to(a[1]), (a[1]-a[0]).angle(), (a[0].y+a[1].y)/2]
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if ev is InputEventScreenTouch:
+		if ev.pressed:
+			if touches.is_empty():
+				moved = 0.0
+				multi = false
+			touches[ev.index] = ev.position
+			if touches.size() > 1: multi = true
+		elif touches.has(ev.index):
+			touches.erase(ev.index)
+			if not multi and (moved <= 14 or is_paint()):
+				var c := Vector2i(-1,-1)
+				if not is_paint(): c = building_pick(ev.position)
+				act(c if c.x >= 0 else ground_pick(ev.position))
+	elif ev is InputEventScreenDrag and touches.has(ev.index):
+		var was: Array = two() if touches.size() == 2 else []
+		var d: Vector2 = ev.position - touches[ev.index]
+		touches[ev.index] = ev.position
+		moved += abs(d.x) + abs(d.y)
+		if not was.is_empty():
+			var now := two()
+			turn(wrapf(now[1]-was[1], -PI, PI), (now[2]-was[2])*0.006, was[0]/max(now[0],1.0))
+			# dwa palce: przesuwanie mapy
+			move(d*0.5)
+		elif not multi:
+			if is_paint(): act(ground_pick(ev.position))
+			elif moved > 14: move(d)
+
+func line(a: String, b: String) -> void:
+	var h := HBoxContainer.new()
+	for t in [a,b]:
+		var l := Label.new()
+		l.text = t
+		l.add_theme_color_override("font_color", Color("#17323b"))
+		l.add_theme_font_size_override("font_size", 13)
+		h.add_child(l)
+	h.get_child(0).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_box.add_child(h)
+
+func show_info() -> void:
+	info.visible = sel.x >= 0
+	if sel.x < 0: return
+	for c in info_box.get_children():
+		info_box.remove_child(c)
+		c.queue_free()
+	var i := sel.y*N+sel.x
+	var q: Dictionary = game.g[i]
+	var t: String = q.t
+	var l: int = q.l
+	var r := game.region(sel.x, sel.y)
+	var ok := func(v): return "tak" if v else "brak"
+	if game.locked(r):
+		line("Wyspa " + Game.NAMES[r], "%d×%d" % [Game.ISL[r].size.x, Game.ISL[r].size.y])
+		info_box.add_child(button("Kup za %d zł" % Game.PRICE[game.own.size()], func():
+			say(game.buy(r))
+			if not game.locked(r): sel = Vector2i(-1,-1)
+			refresh(); game.save()))
+	else:
+		line("Most" if q.br != "" else (Game.T[t][0] if Game.T.has(t) else "Rura"), "")
+		var upg := Game.T.has(t) and t != "road"
+		if upg: line("Poziom", "%d z 3" % l)
+		if t in Game.BIZ:
+			line("Działa", "tak" if q.on else "nie")
+			line("Droga obok", ok.call(game.by_road(sel.x,sel.y)))
+			line("Zużycie prądu", str(Game.NEED.get(t,1)))
+			line("Woda", ok.call(q.water))
+			line("Kanalizacja", ok.call(q.sew))
+			if t == "house":
+				line("Mieszkańcy", str(l*6 if q.on else 0))
+				line("Podatki", "%d zł/mies." % (roundi(l*6*1.2) if q.on else 0))
+			else:
+				line("Miejsca pracy", str(Game.JOBS[t]*l if q.on else 0))
+				line("Dochód z pracy", "do %d zł/mies." % (roundi(Game.JOBS[t]*l*1.5) if q.on else 0))
+			if t == "hotel": line("Goście", "%d zł/mies." % (l*(50 if game.st.airport else 25) if q.on else 0))
+			if t == "airport": line("Loty", "%d zł/mies." % (l*60 if q.on else 0))
+		if t == "power" or t == "wind": line("Moc", str((30 if t == "power" else 10)*l))
+		if t == "pump" or t == "sew": line("Wydajność", str(30*l))
+		if t == "park": line("Zadowolenie", "+%d%%" % (4*l))
+		if t in CARE: line("Obsługuje", "do %d mieszk." % (200*l))
+		if Game.UP.has(t): line("Utrzymanie", "%d zł/mies." % Game.UP[t])
+		if q.p: line("Rura pod spodem", "z wodą" if q.wet else "bez wody")
+		var price := game.up_price(q) if upg else 0
+		if price > 0:
+			info_box.add_child(button("Ulepsz za %d zł" % price, func():
+				say(game.build("up", sel.x, sel.y)); refresh(); game.save()))
+	info_box.add_child(button("Zamknij", func(): sel = Vector2i(-1,-1); show_info(), 32))
+	info.reset_size.call_deferred()
+
+func place_info() -> void:
+	if not info.visible: return
+	var p := cam.unproject_position(Vector3(sel.x-H, 0.5, sel.y-H))
+	var view: Vector2 = info.get_parent_control().size
+	var s := info.size
+	var x := p.x+30 if p.x + 30 + s.x < view.x else p.x-30-s.x
+	var y := clampf(p.y - s.y/2, top_ui.size.y+4, max(top_ui.size.y+4, view.y - bottom_ui.size.y - s.y - 4))
+	info.position = Vector2(clampf(x, 4, view.x-s.x-4), y)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if not game.g.is_empty(): game.save()
